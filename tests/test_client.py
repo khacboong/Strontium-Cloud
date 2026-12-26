@@ -56,14 +56,16 @@ def test_large_upload_and_download(server, remote, tmp_path):
 
 
 def test_folder_upload(server, remote, tmp_path):
-    folder = tmp_path / "Album: one"
+    # Windows can't have such a name, so there's nothing to replace there.
+    name, stored = ("Album one", "Album one") if os.name == "nt" else ("Album: one", "Album_ one")
+    folder = tmp_path / name
     (folder / "sub" / "empty").mkdir(parents=True)
     (folder / "sub" / "a.txt").write_text("a" * 5000)
     (folder / "b.jpg").write_bytes(os.urandom(5000))
     os.utime(folder / "b.jpg", (1_500_000_000, 1_500_000_000))
     node = server.upload_folder(folder, remote)
     tree = {n["name"]: n for n in server.get(f"/nodes/{node['id']}/tree")}
-    assert node["name"] == "Album_ one" and set(tree) == {"Album_ one", "sub", "empty", "a.txt", "b.jpg"}
+    assert node["name"] == stored and set(tree) == {stored, "sub", "empty", "a.txt", "b.jpg"}
     assert abs(tree["b.jpg"]["modified_at"] - 1_500_000_000) <= 2
 
 
