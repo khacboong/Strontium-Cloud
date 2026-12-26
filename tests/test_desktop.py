@@ -211,6 +211,30 @@ def test_invite_link_and_pairing_link(start, server):
     assert other.window.me["username"] == "ada" and not Config()["sync_on"]
 
 
+def test_create_an_account_and_approve_it(start, server, request):
+    desktop = start(server.home_url)
+    press(desktop.gate, "Yes")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Create an account"))
+    press(desktop.gate, "Create an account")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Create account"))
+    name = f"new{time.time_ns() % 10**9}"
+    fill(desktop.gate, your_name="Newcomer", username=name, password=PASSWORD)
+    press(desktop.gate, "Create account")
+    wait(lambda: "Once the owner has approved it" in " ".join(w.text() for w in shown(desktop.gate, QLabel)))
+    fill(desktop.gate, username=name, password=PASSWORD)
+    press(desktop.gate, "Sign in")
+    wait(lambda: "hasn't approved" in desktop.gate.error.text())
+
+    window = request.getfixturevalue("window")
+    wait(lambda: window.pages["settings"].count == 1)
+    window.open_settings("people")
+    wait(lambda: shown(window.settings, QAbstractButton, "Approve"))[0].click()
+    wait(lambda: window.pages["settings"].count == 0 and not shown(window.settings, QAbstractButton, "Approve"))
+    press(desktop.gate, "Sign in")
+    wait(lambda: desktop.window)
+    assert desktop.window.me["username"] == name
+
+
 def test_two_factor_sign_in(start, server):
     import pyotp
 

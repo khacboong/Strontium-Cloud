@@ -118,14 +118,33 @@ export function settingsSections(me, refresh) {
       }), "primary"), out,
     ];
   };
-  const people = async (reload) => (await get("/admin/users")).map((u) => el("div", { class: "row" }, avatar(u),
+  const newcomers = ({ mode, quota, waiting }, reload) => {
+    const done = async (work, text) => attempt(async () => { await work(); toast(text); await refresh(); reload(); });
+    const pick = choose([["approve", "Yes, after I approve them"], ["open", "Yes, right away"], ["off", "No, only with an invite"]], mode, () => hint());
+    const limit = el("input", { type: "number", min: 0, placeholder: "No limit", value: quota === null ? "" : String(quota / GB) }), about = el("p", { class: "muted" });
+    const hint = () => { about.textContent = { approve: "New accounts can't be used until you approve them here.", open: "Anyone who can open the sign-in page gets in, and sees the names of the others here. With Funnel set to anyone, that is the whole internet.", off: "The sign-in page doesn't offer it." }[pick.value]; };
+    hint();
+    return [
+      waiting.length > 0 && el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Waiting for approval"),
+        waiting.length > 2 && button("Decline all", async () => { if (await confirm(`Decline all ${waiting.length}?`, "They can't sign in, and would have to ask again.", "Decline all")) await done(() => del("/admin/signups"), "Declined"); }, "danger")),
+      waiting.map((w) => el("div", { class: "row wrap" }, avatar(w), el("div", { class: "grow" }, el("strong", {}, w.display_name), el("div", { class: "muted small" }, `${w.username}. Asked ${when(w.created_at)}${w.outside ? ", from outside your home" : ""}`)),
+        button("Decline", () => done(() => del(`/admin/signups/${w.id}`), "Declined"), "danger"), button("Approve", () => done(() => post(`/admin/signups/${w.id}/approve`), `${w.display_name} can sign in now`), "primary")))),
+      el("div", { class: "card" }, el("h3", {}, "New accounts"), el("div", { class: "row wrap" }, field("Can people create an account?", pick), field("Storage limit for each in GB", limit)), about,
+        button("Save", () => done(() => put("/admin/signups", { mode: pick.value, quota: limit.value ? Number(limit.value) * GB : null }), "Saved"), "primary")),
+    ];
+  };
+  const people = async (reload) => {
+    const [users, signups] = await Promise.all([get("/admin/users"), get("/admin/signups")]), [waiting, setting] = newcomers(signups, reload);
+    return [waiting, everyone(users, reload), setting];
+  };
+  const everyone = (users, reload) => users.map((u) => el("div", { class: "row" }, avatar(u),
     el("div", { class: "grow" }, el("div", { class: "row" }, el("strong", { class: "cut" }, u.display_name), u.role === "owner" && el("span", { class: "pill" }, "Owner"),
       u.disabled && el("span", { class: "pill bad" }, "Turned off"), u.two_factor && el("span", { class: "pill ok" }, "Two-factor")),
     el("div", { class: "muted small" }, `${u.username}. ${size(u.used)}${u.quota === null ? "" : ` of ${size(u.quota)}`}. ${u.seen_at ? `Last seen ${when(u.seen_at)}` : "Not signed in"}`)),
     button("Manage", () => manageUser(u, me, reload))));
 
   const invites = async (reload) => {
-    const list = await get("/admin/invites"), note = el("input", { placeholder: "For example: Grandma" }), quota = el("input", { type: "number", min: 0, placeholder: "No limit" });
+    const [list, standard] = await Promise.all([get("/admin/invites"), get("/admin/signups")]), note = el("input", { placeholder: "For example: Grandma" }), quota = el("input", { type: "number", min: 0, placeholder: "No limit", value: standard.quota === null ? "" : String(standard.quota / GB) });
     const uses = el("input", { type: "number", min: 1, max: 100, value: "1" }), expiry = choose(DAYS, "7"), error = el("p", { class: "error small" });
     return [
       list.map((i) => {

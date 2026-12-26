@@ -266,7 +266,7 @@ class Files:
     def check_quota(self, drive_id: str, extra: int) -> None:
         quota = self.db.one("SELECT quota FROM drives WHERE id=?", drive_id)["quota"]
         if quota is not None and self.drive_used(drive_id) + extra > quota:
-            raise CloudError(413, "There isn't enough storage left in this drive.", "quota")
+            raise CloudError(413, "There isn't enough storage left. Empty the trash, delete old files, or ask the owner of this cloud for more.", "quota")
         if shutil.disk_usage(self.blobs).free < extra + FREE_SPACE_RESERVE:
             raise CloudError(507, "The disk of the home cloud is full.", "disk_full")
 

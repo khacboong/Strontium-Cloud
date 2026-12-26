@@ -172,17 +172,23 @@ class Gate(Attempts, QWidget):
             self.login(found)
 
     def _send(self, found: dict, path: str, body: dict, failed: Callable) -> None:
-        def work() -> str:
+        def work() -> dict:
             client = CloudClient(found["url"], found["cert"])
             try:
-                return client.post(path, device=this_device(), **body)["token"]
+                return client.post(path, device=this_device(), **body)
             finally:
                 client.close()
 
-        run(self.box, work, lambda token: self.signed_in.emit(found, token), failed)
+        def ok(reply: dict) -> None:
+            if reply.get("waiting"):
+                self.login(found, "Your account was created. Once the owner has approved it, you can sign in here.", good=True)
+            else:
+                self.signed_in.emit(found, reply["token"])
+
+        run(self.box, work, ok, failed)
 
     def _form(self, found: dict, title: str, path: str, submit: str, entries: dict, extra: list,
-              late: QWidget | None = None, more: Callable | None = None) -> None:  # fmt: skip
+              late: QWidget | None = None, more: Callable | None = None, intro: QWidget | None = None) -> None:  # fmt: skip
         """entries is {name in the request: (text, input, hint)}. late is a field that more() shows when it's needed."""
 
         late_inputs = late.findChildren(QLineEdit) if late else []
@@ -203,7 +209,7 @@ class Gate(Attempts, QWidget):
             self._send(found, path, {**body, **{w.objectName(): w.text() for w in late_inputs}}, failed)
 
         go = self._submit(submit, send, *(v[1] for v in entries.values()), *late_inputs)
-        self._page(title, *(field(*v) for v in entries.values()), late, self._error(), go, *extra)
+        self._page(title, intro, *(field(*v) for v in entries.values()), late, self._error(), go, *extra)
         next(iter(entries.values()))[1].setFocus()
 
     def _certificate(self, found: dict) -> QLabel | None:
@@ -212,7 +218,7 @@ class Gate(Attempts, QWidget):
         text = "This server made its own certificate, and the app only accepts this one from now on. To be sure it's the right server, compare it with the fingerprint its owner sees in Settings, Name and address:\n"
         return label(text + found["fingerprint"], "muted", wrap=True, select=True)
 
-    def login(self, found: dict, note: str = "") -> None:
+    def login(self, found: dict, note: str = "", good: bool = False) -> None:
         code = text_input()
         code.setObjectName("code")
         code_box = QWidget()
@@ -226,10 +232,21 @@ class Gate(Attempts, QWidget):
                 code_box.show()
                 code.setFocus()
 
+        new = button("Create an account", lambda: self.sign_up(found)) if found["info"].get("signup", "off") != "off" else None
         links = row(button("I have an invite code", lambda: self.join(found), "link"), "stretch", self._change())
-        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [links], code_box, failed)
-        if note:
+        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [new, links], code_box, failed, label(note, wrap=True) if good else None)
+        if note and not good:
             self.say(note)
+
+    def sign_up(self, found: dict) -> None:
+        entries = {
+            "display_name": ("Your name", text_input()),
+            "username": ("Username", text_input(), "No spaces. Letters, digits, dots, dashes and underscores work."),
+            "password": ("Password", text_input(password=True), "At least 10 characters"),
+        }  # fmt: skip
+        links = row(button("I already have an account", lambda: self.login(found), "link"), "stretch")
+        note = label("The owner has to approve it before you can sign in.", "muted", wrap=True) if found["info"]["signup"] == "approve" else None
+        self._form(found, f"Create an account on {found['info']['name']}", "/signup", "Create account", entries, [links], intro=note)
 
     def join(self, found: dict, invite: str = "") -> None:
         entries = {

@@ -25,6 +25,7 @@ from . import theme
 from .dialogs import (
     FunnelPane,
     act,
+    gb_input,
     groups_pane,
     link_base,
     manage_user,
@@ -57,6 +58,12 @@ from .widgets import (
     when,
 )  # fmt: skip
 
+SIGNUPS = [("approve", "Yes, after I approve them"), ("open", "Yes, right away"), ("off", "No, only with an invite")]
+SIGNUP_HINTS = {
+    "approve": "New accounts can't be used until you approve them here.",
+    "open": "Anyone who can open the sign-in page gets in, and sees the names of the others here. With Funnel set to anyone, that is the whole internet.",
+    "off": "The sign-in page doesn't offer it.",
+}
 COLOR_NAMES = {"green": "Green", "blue": "Blue", "violet": "Violet", "red": "Red", "orange": "Orange", "slate": "Slate"}
 
 
@@ -203,7 +210,33 @@ def sections(window, page: SettingsPage) -> list[tuple]:
 
         yield row(button("Create app password", lambda: page.attempt(lambda: client.post("/me/app-passwords", name=name.text() or "WebDAV app"), show), "primary"), "stretch")
 
-    def people(users):
+    def newcomers(signups):
+        pane = page.panes["people"]
+        done = lambda work: act(pane, work, lambda _: changed())  # noqa: E731
+        waiting = signups["waiting"]
+        if waiting:
+            every = button("Decline all", lambda: confirm(page, f"Decline all {len(waiting)}?", "They can't sign in, and would have to ask again.", "Decline all", lambda: done(lambda: client.delete("/admin/signups"))), "danger")
+            lines = [row((label("Waiting for approval", "strong"), 1), every if len(waiting) > 2 else None)]
+            for w in waiting:
+                line = row(avatar_label(w["display_name"]))
+                line.addLayout(col(label(w["display_name"], "strong"), label(f"{w['username']}. Asked {when(w['created_at'])}{', from outside your home' if w['outside'] else ''}", "muted"), gap=2), 1)
+                line.addWidget(button("Decline", lambda i=w["id"]: done(lambda: client.delete(f"/admin/signups/{i}")), "danger"))
+                line.addWidget(button("Approve", lambda i=w["id"]: done(lambda: client.post(f"/admin/signups/{i}/approve")), "primary"))
+                lines.append(line)
+            yield card(*lines)
+
+    def new_accounts(signups):
+        mode, quota = chooser(SIGNUPS, signups["mode"]), gb_input(signups["quota"])
+        about = label("", "muted", wrap=True)
+        hint = lambda: about.setText(SIGNUP_HINTS[mode.currentData()])  # noqa: E731
+        mode.currentIndexChanged.connect(hint)
+        hint()
+        save = lambda: act(page.panes["people"], lambda: client.put("/admin/signups", mode=mode.currentData(), quota=quota_bytes(quota.text())))  # noqa: E731
+        return card(label("New accounts", "strong"), row(field("Can people create an account?", mode), field("Storage limit for each in GB", quota)), about, row(button("Save", save, "primary"), "stretch"))
+
+    def people(data):
+        users, signups = data
+        yield from newcomers(signups)
         for u in users:
             pills = [label("Owner", "pill") if u["role"] == "owner" else None, label("Turned off", "pill-bad") if u["disabled"] else None,
                      label("Two-factor", "pill-ok") if u["two_factor"] else None]  # fmt: skip
@@ -213,8 +246,10 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             line.addLayout(col(row(label(u["display_name"], "strong"), *pills, "stretch"), label(f"{u['username']}. {used}. {seen}", "muted"), gap=2), 1)
             line.addWidget(button("Manage", lambda u=u: manage_user(page, client, u, me, page.panes["people"].reload)))
             yield line
+        yield new_accounts(signups)
 
-    def invites(rows):
+    def invites(data):
+        rows, standard = data
         for i in rows:
             spent = i["uses"] >= i["max_uses"] or (i["expires_at"] and i["expires_at"] < time.time())
             ends = f"Expires {full_date(i['expires_at'])}" if i["expires_at"] else "Never expires"
@@ -222,7 +257,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             yield card(row((label(i["note"] or "Invite", "strong"), 1), label("Used up or expired", "pill") if spent else None, remove),
                        None if spent else copy_row(f"{link_base(me)}/#join={i['code']}", "Copy link"),
                        label(f"Code {i['code']}. Used {i['uses']} of {i['max_uses']}. {ends}.", "muted", wrap=True, select=True))  # fmt: skip
-        note, quota, uses, expires = text_input(hint="For example: Grandma"), text_input(hint="No limit"), text_input("1"), chooser(DAYS, 7)
+        note, quota, uses, expires = text_input(hint="For example: Grandma"), gb_input(standard["quota"]), text_input("1"), chooser(DAYS, 7)
 
         def create() -> None:
             body = {"note": note.text(), "quota": quota_bytes(quota.text()), "max_uses": int(number(uses.text()) or 1), "days": expires.currentData()}
@@ -313,8 +348,8 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         made += [
             add("Server", "server", "server", "Name and address", Pane(get_me, general)),
             add("Server", "storage", "disk", "Storage folder", StoragePane(client, page)),
-            add("Server", "people", "people", "People", Pane(lambda: client.get("/admin/users"), people)),
-            add("Server", "invites", "plus", "Invites", Pane(lambda: client.get("/admin/invites"), invites)),
+            add("Server", "people", "people", "People", Pane(lambda: (client.get("/admin/users"), client.get("/admin/signups")), people)),
+            add("Server", "invites", "plus", "Invites", Pane(lambda: (client.get("/admin/invites"), client.get("/admin/signups")), invites)),
             add("Server", "groups", "people", "Groups", groups_pane(client, me)),
             add("Server", "funnel", "globe", "Funnel", FunnelPane(client, changed)),
         ]

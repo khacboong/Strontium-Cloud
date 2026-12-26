@@ -48,7 +48,7 @@ export function size(bytes) {
   if (bytes === null || bytes === undefined) return "";
   const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
-  while (bytes >= 1000 && i < 4) { bytes /= 1024; i++; }
+  while (bytes >= 1000 && i < 4) { bytes /= 1000; i++; }
   return `${i === 0 || bytes >= 100 ? Math.round(bytes) : bytes.toFixed(1)} ${units[i]}`;
 }
 

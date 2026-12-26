@@ -6,6 +6,7 @@ import io
 import re
 import sqlite3
 import time
+from typing import Literal
 
 import pyotp
 import qrcode
@@ -33,6 +34,7 @@ from .files import CloudError, not_found
 
 router = APIRouter(prefix="/api")
 WEAK = {"password", "passwort", "strontium", "qwertyuiop", "1234567890", "0123456789", "iloveyou12", "letmein123"}
+MAX_WAITING = 50  # people who wait for approval, so that nobody can fill the list without end
 
 
 def check_password_rules(password: str, username: str = "") -> None:
@@ -45,12 +47,20 @@ def check_password_rules(password: str, username: str = "") -> None:
         raise CloudError(400, "That password is too long.", "weak_password")
 
 
-def create_user(cloud: Cloud, username: str, password: str, display_name: str, role: str, quota: int | None) -> str:
+def check_new_account(username: str, password: str) -> str:
     username = username.strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}", username):
         raise CloudError(400, "Usernames have 2 to 32 letters, digits, dots, dashes or underscores.", "bad_username")
     check_password_rules(password, username)
-    password_hash = security.hash_password(password)
+    return username
+
+
+def create_user(cloud: Cloud, username: str, password: str, display_name: str, role: str, quota: int | None) -> str:
+    username = check_new_account(username, password)
+    return add_user(cloud, username, security.hash_password(password), display_name, role, quota)
+
+
+def add_user(cloud: Cloud, username: str, password_hash: str, display_name: str, role: str, quota: int | None) -> str:
     with cloud.db.tx() as c:
         user_id = new_id()
         try:
@@ -107,8 +117,16 @@ def info(request: Request) -> dict:
     cloud = cloud_of(request)
     return {
         "app": "strontium-cloud", "version": __version__, "name": cloud.db.get_setting("name", "Strontium Cloud"),
-        "needs_setup": cloud.db.one("SELECT 1 FROM users LIMIT 1") is None,
+        "needs_setup": cloud.db.one("SELECT 1 FROM users LIMIT 1") is None, "signup": signup_mode(request),
     }  # fmt: skip
+
+
+def signup_mode(request: Request) -> str:
+    """Whether someone without an invite can make an account here: "approve" (the owner has to agree), "open" or "off"."""
+    cloud = cloud_of(request)
+    if via_funnel(request) and (cloud.funnel.access != "anyone" or cloud.db.get_setting("outside_needs_2fa", False)):
+        return "off"  # they couldn't sign in from there anyway
+    return cloud.db.get_setting("signup", "approve")
 
 
 class SetupBody(BaseModel):
@@ -134,7 +152,7 @@ def setup(body: SetupBody, request: Request, response: Response) -> dict:
     with cloud.db.tx():
         if cloud.db.one("SELECT 1 FROM users LIMIT 1"):
             raise CloudError(409, "This cloud is already set up.", "exists")
-        user_id = create_user(cloud, body.username, body.password, body.display_name, "owner", None)
+        user_id = create_user(cloud, body.username, body.password, body.display_name, "owner", cloud.db.get_setting("standard_quota"))
         cloud.db.set_setting("name", body.cloud_name.strip()[:60] or "Strontium Cloud")
     return signed_in(request, response, start_session(cloud, user_id, body.device, True))
 
@@ -162,8 +180,12 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
         return CloudError(401, message, code)
 
     user = cloud.db.one("SELECT * FROM users WHERE username=?", name)
-    if not security.verify_password(user["password_hash"] if user else None, body.password):
+    waiting = None if user else cloud.db.one("SELECT password_hash FROM signups WHERE username=?", name)
+    known = user or waiting
+    if not security.verify_password(known["password_hash"] if known else None, body.password):
         raise wrong("Wrong username or password.", "wrong_login")
+    if waiting:
+        raise CloudError(403, "The owner hasn't approved your account yet. Try again later.", "waiting")
     if user["disabled"]:
         raise CloudError(403, "The owner has turned off this account.", "disabled")
     if user["totp_on"]:
@@ -223,6 +245,44 @@ def join(body: JoinBody, request: Request, response: Response) -> dict:
     return signed_in(request, response, start_session(cloud, user_id, body.device, not via_funnel(request)))
 
 
+class SignupBody(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=1000)
+    display_name: str = Field("", max_length=200)
+    device: str = ""
+
+
+@router.post("/signup")
+def signup(body: SignupBody, request: Request, response: Response) -> dict:
+    """Make an account without an invite. Unless the owner opened the cloud to everyone, it waits for approval."""
+    cloud, mode, ip = cloud_of(request), signup_mode(request), client_ip(request)
+    if mode == "off" or cloud.db.one("SELECT 1 FROM users LIMIT 1") is None:
+        raise CloudError(403, "This cloud doesn't take new accounts here. Ask the owner for an invite.", "signup_off")
+    if cloud.throttle.blocked(f"signup {ip}") or cloud.wide_throttle.blocked("signup"):
+        raise CloudError(429, "Too many new accounts at once. Wait five minutes and try again.", "throttled")
+    cloud.throttle.fail(f"signup {ip}")  # every try counts, not only wrong ones
+    cloud.wide_throttle.fail("signup")
+    username = check_new_account(body.username, body.password)
+    password_hash = security.hash_password(body.password)
+    if mode == "open":
+        quota = cloud.db.get_setting("standard_quota")
+        user_id = add_user(cloud, username, password_hash, body.display_name, "member", quota)
+        return signed_in(request, response, start_session(cloud, user_id, body.device, not via_funnel(request)))
+    with cloud.db.tx() as c:
+        if cloud.db.one("SELECT 1 FROM users WHERE username=?", username):
+            raise CloudError(409, "That username is taken.", "exists")
+        if cloud.db.one("SELECT COUNT(*) AS n FROM signups")["n"] >= MAX_WAITING:
+            raise CloudError(429, "Too many people are waiting for approval. Ask the owner for an invite.", "full")
+        try:
+            c.execute(
+                "INSERT INTO signups VALUES (?,?,?,?,?,?)",
+                (new_id(), username, body.display_name.strip()[:80] or username, password_hash, via_funnel(request), now()),
+            )
+        except sqlite3.IntegrityError as e:
+            raise CloudError(409, "That username is taken.", "exists") from e
+    return {"waiting": True}
+
+
 @router.post("/me/pair")
 def make_pairing(request: Request, me: User = Depends(current_user)) -> dict:
     """A one-time code that signs in another device of the same person for ten minutes."""
@@ -262,6 +322,7 @@ def get_me(request: Request, me: User = Depends(current_user)) -> dict:
         "fingerprint": cloud.fingerprint,
         "link": funnel.url or cloud.lan_url or str(request.base_url).rstrip("/"),
         "session_id": me.session_id,
+        "waiting": cloud.db.one("SELECT COUNT(*) AS n FROM signups")["n"] if me.is_owner else 0,
     }  # fmt: skip
 
 
@@ -470,6 +531,55 @@ def admin_users(request: Request, me: User = Depends(owner_only)) -> list[dict]:
     return [{**profile(cloud, u["id"]), "seen_at": seen.get(u["id"])} for u in cloud.db.all("SELECT id FROM users ORDER BY created_at")]
 
 
+@router.get("/admin/signups")
+def list_signups(request: Request, me: User = Depends(owner_only)) -> dict:
+    db = cloud_of(request).db
+    rows = db.all("SELECT id, username, display_name, outside, created_at FROM signups ORDER BY created_at")
+    return {
+        "mode": db.get_setting("signup", "approve"), "quota": db.get_setting("standard_quota"),
+        "waiting": [{**dict(r), "outside": bool(r["outside"])} for r in rows],
+    }  # fmt: skip
+
+
+class SignupSettings(BaseModel):
+    mode: Literal["approve", "open", "off"]
+    quota: int | None = Field(None, ge=0)
+
+
+@router.put("/admin/signups")
+def set_signups(body: SignupSettings, request: Request, me: User = Depends(owner_only)) -> dict:
+    db = cloud_of(request).db
+    with db.tx():
+        db.set_setting("signup", body.mode)
+        db.set_setting("standard_quota", body.quota)
+    return {"ok": True}
+
+
+@router.post("/admin/signups/{signup_id}/approve")
+def approve_signup(signup_id: str, request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud = cloud_of(request)
+    with cloud.db.tx() as c:
+        row = c.execute("DELETE FROM signups WHERE id=? RETURNING *", (signup_id,)).fetchone()
+        if row is None:
+            raise not_found()
+        quota = cloud.db.get_setting("standard_quota")
+        return {"id": add_user(cloud, row["username"], row["password_hash"], row["display_name"], "member", quota)}
+
+
+@router.delete("/admin/signups/{signup_id}")
+def decline_signup(signup_id: str, request: Request, me: User = Depends(owner_only)) -> dict:
+    with cloud_of(request).db.tx() as c:
+        c.execute("DELETE FROM signups WHERE id=?", (signup_id,))
+    return {"ok": True}
+
+
+@router.delete("/admin/signups")
+def decline_all(request: Request, me: User = Depends(owner_only)) -> dict:
+    with cloud_of(request).db.tx() as c:
+        c.execute("DELETE FROM signups")
+    return {"ok": True}
+
+
 class UserPatch(BaseModel):
     quota: int | None = Field(None, ge=0)
     set_quota: bool = False
@@ -533,10 +643,11 @@ def list_invites(request: Request, me: User = Depends(owner_only)) -> list[dict]
 def create_invite(body: InviteBody, request: Request, me: User = Depends(owner_only)) -> dict:
     cloud, invite_id, code = cloud_of(request), new_id(), security.new_code()
     expires = time.time() + body.days * 86400 if body.days else None
+    quota = body.quota if "quota" in body.model_fields_set else cloud.db.get_setting("standard_quota")
     with cloud.db.tx() as c:
         c.execute(
             "INSERT INTO invites(id,code,note,quota,max_uses,expires_at,created_at) VALUES (?,?,?,?,?,?,?)",
-            (invite_id, code, body.note, body.quota, body.max_uses, expires, now()),
+            (invite_id, code, body.note, quota, body.max_uses, expires, now()),
         )
     return {"id": invite_id, "code": code, "path": f"/#join={code}"}
 

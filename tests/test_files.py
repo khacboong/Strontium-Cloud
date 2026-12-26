@@ -130,6 +130,30 @@ def test_move_copy_rename(owner):
     owner("DELETE", f"/nodes/{owner.root}", 400)
 
 
+def test_every_account_gets_the_standard_limit(tmp_path, cloud, owner, bob, join):
+    from strontium.server.context import STANDARD_QUOTA, Cloud
+
+    assert STANDARD_QUOTA == 30 * 10**9 and owner.me["quota"] == bob.me["quota"] == STANDARD_QUOTA
+    carol = join("carol")
+    owner("PATCH", f"/admin/users/{bob.me['id']}", json={"set_quota": True, "quota": 77})
+    owner("PATCH", f"/admin/users/{carol.me['id']}", json={"set_quota": True, "quota": None})
+    Cloud(cloud.data).close()  # another start keeps what the owner chose
+    assert bob.me["quota"] == 77 and carol.me["quota"] is None
+
+    with cloud.db.tx() as c:  # a cloud from before the standard limit
+        c.execute("DELETE FROM settings WHERE key='standard_quota'")
+    Cloud(cloud.data).close()
+    assert bob.me["quota"] == 77 and carol.me["quota"] == STANDARD_QUOTA
+
+
+def test_over_the_limit_keeps_every_file(owner, bob):
+    f = bob.upload("a.txt", b"x" * 100)
+    owner("PATCH", f"/admin/users/{bob.me['id']}", json={"set_quota": True, "quota": 50})
+    bob("POST", "/uploads", 413, json={"name": "b", "size": 1, "parent_id": bob.root})
+    assert bob("GET", f"/nodes/{f['id']}/content") == b"x" * 100
+    bob("PATCH", f"/nodes/{f['id']}", json={"name": "still mine.txt"})
+
+
 def test_quota(owner, bob):
     owner("PATCH", f"/admin/users/{bob.me['id']}", json={"set_quota": True, "quota": 10})
     bob("POST", "/uploads", 413, json={"parent_id": bob.root, "name": "x", "size": 11})

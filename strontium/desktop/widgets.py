@@ -48,7 +48,7 @@ def size_text(n: float | None) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     while n >= 1000 and i < 4:
-        n /= 1024
+        n /= 1000
         i += 1
     return f"{n:.0f} {units[i]}" if i == 0 or n >= 100 else f"{n:.1f} {units[i]}"
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 
-from PySide6.QtCore import QMimeData, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QToolButton, QTreeWidget, QTreeWidgetItem
 
 from . import theme
@@ -38,6 +38,28 @@ class RailButton(QToolButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.clicked.connect(lambda: action())
+        self.count = 0  # people waiting for the owner
+
+    def show_count(self, count: int) -> None:
+        self.count = count
+        self.setToolTip(f"{count} waiting for approval" if count else self.accessibleName())
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.count:
+            text = str(self.count)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            font = painter.font()
+            font.setPixelSize(11)
+            painter.setFont(font)
+            box = QRectF(self.width() / 2 + 6, 3, max(17, painter.fontMetrics().horizontalAdvance(text) + 9), 17)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#d63a2f"))
+            painter.drawRoundedRect(box, 8.5, 8.5)
+            painter.setPen(QColor("white"))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
     def _mark(self, on: bool) -> None:
         self.setProperty("drop", on)

@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS users (
     avatar BLOB,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS signups (             -- people who wait for the owner's approval
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    outside INTEGER NOT NULL,                 -- asked through Funnel
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS recovery_codes (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     code_hash TEXT NOT NULL

@@ -77,7 +77,8 @@ def revision(request: Request, me: User = Depends(current_user)) -> dict:
         """SELECT (SELECT COALESCE(SUM(rev),0) FROM drives) AS r, (SELECT COUNT(*) FROM drives) AS d,
                   (SELECT COALESCE(MAX(rowid),0) FROM shares) + (SELECT COUNT(*) FROM shares) AS s"""
     )
-    return {"revision": f"{row['r']}-{row['d']}-{row['s']}"}
+    waiting = f"-{db.one('SELECT COUNT(*) AS n FROM signups')['n']}" if me.is_owner else ""
+    return {"revision": f"{row['r']}-{row['d']}-{row['s']}{waiting}"}
 
 
 class DriveBody(BaseModel):

@@ -21,6 +21,8 @@ from .storage import Mover
 SESSION_DAYS = 90
 COOKIE = "strontium"
 
+STANDARD_QUOTA = 30 * 10**9  # bytes in each account
+
 
 class Cloud:
     def __init__(self, data: Path, port: int = 8765, funnel_port: int = 8766, https: bool = True):
@@ -31,6 +33,7 @@ class Cloud:
             pass
         self.data, self.port, self.https = data, port, https
         self.db = Database(data / "strontium.db")
+        self._standard_quota()
         self.files = Files(self.db, data)
         self.funnel = Funnel(self.db, funnel_port)
         self.live = LiveDocs(self)
@@ -43,6 +46,14 @@ class Cloud:
         self.fingerprint = ""
         self.mover: Mover | None = None  # set by the command line, which can restart the server
         self.stop = lambda: None
+
+    def _standard_quota(self) -> None:
+        """Clouds from before the standard limit get it once. A limit the owner chose, or removes later, stays."""
+        with self.db.tx() as c:
+            if c.execute("SELECT 1 FROM settings WHERE key='standard_quota'").fetchone() is None:
+                self.db.set_setting("standard_quota", STANDARD_QUOTA)
+                c.execute("UPDATE drives SET quota=? WHERE kind='personal' AND quota IS NULL", (STANDARD_QUOTA,))
+                c.execute("UPDATE invites SET quota=? WHERE quota IS NULL", (STANDARD_QUOTA,))
 
     def close(self) -> None:
         self.funnel.stop()

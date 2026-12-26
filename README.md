@@ -25,7 +25,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Previews for photos, videos, music, PDFs, Office files, text and code
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
-- Accounts with private drives, storage limits, two-factor login and groups, plus shared drives
+- Accounts with 30 GB each (you can change it), sign-up with your approval, two-factor login and groups, plus shared drives
 - Sharing with people, with keys, or with public links that can have a password and an end date
 - Folder sync and photo backup in the desktop app
 - Light and dark mode, and a color of your choice
@@ -157,7 +157,13 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 ## Invite people and share
 
-**Invite:** **Settings > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. Under **Settings > People** you can change limits, reset passwords and turn accounts off.
+**Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account, and see the names of the others.
+
+**Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**.
+
+**Storage limits:** every account gets 30 GB, including yours and accounts from before this limit existed. Under **Settings > People** you can change the standard limit for new accounts, or press **Manage** to change it for one person. An empty field means no limit. Earlier versions and the trash count too. Someone who is over the limit keeps all files, but can't upload more. Shared drives have no limit.
+
+Under **Settings > People** you can also reset passwords and turn accounts off.
 
 **Share a file or folder:** right-click > **Share**.
 
@@ -203,6 +209,7 @@ Always point a tunnel at port **8766**, never at 8765. That is how the cloud kno
 No system is unhackable, and this one hasn't been audited by anyone independent. It is built to make break-ins hard and to limit the damage:
 
 - All traffic between devices is encrypted. Plain `http://` works only on the home computer itself.
+- People can make accounts themselves, but these wait for your approval unless you change that. Sign-ups are limited, so nobody can flood the list. Someone who tries a username can find out that it's taken.
 - Passwords are stored as Argon2 hashes, sign-in tokens only as hashes, and repeated wrong guesses are slowed down and blocked.
 - Two-factor login is available to everyone. **Turn it on for the owner before you open Funnel.** You can also require it for every sign-in from outside.
 - Every request checks the person's rights to that one file. Invites, keys and device codes are random and can expire.

@@ -35,13 +35,13 @@ const gate = (title, inner, submit) => {
 const submitButton = (label) => el("button", { class: "btn primary" }, label);
 const input = (props) => el("input", { required: true, autocapitalize: "none", ...props });
 
-function signIn(name) {
+function signIn(info, note = "") {
   const user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "current-password" });
   const code = el("input", { autocomplete: "one-time-code" }), codeField = field("Two-factor code", code, "From your authenticator app, or a recovery code.");
 
   codeField.style.display = "none";
-  gate(`Sign in to ${name}`, [field("Username", user), field("Password", password), codeField,
-    el("div", { class: "col tight" }, submitButton("Sign in"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("") }, "I have an invite code"))],
+  gate(`Sign in to ${info.name}`, [note && el("p", { role: "status" }, note), field("Username", user), field("Password", password), codeField,
+    el("div", { class: "col tight" }, submitButton("Sign in"), info.signup !== "off" && el("button", { class: "btn", type: "button", onclick: () => signUpPage(info) }, "Create an account"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("") }, "I have an invite code"))].filter(Boolean),
   async () => {
     try { await post("/login", { username: user.value, password: password.value, code: code.value, device: deviceName() }); } catch (e) {
       if (e.code !== "need_code") throw e;
@@ -50,6 +50,16 @@ function signIn(name) {
       throw new Error("Enter the code from your authenticator app.");
     }
     start();
+  });
+}
+function signUpPage(info) {
+  const name = input({ autocomplete: "name", autocapitalize: "words" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
+  gate(`Create an account on ${info.name}`, [info.signup === "approve" && el("p", { class: "muted" }, "The owner has to approve it before you can sign in."),
+    field("Your name", name), field("Username", user, "No spaces. Letters, digits, dots, dashes and underscores work."), field("Password", password, "At least 10 characters"),
+    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => signIn(info) }, "I already have an account"))].filter(Boolean),
+  async () => {
+    const made = await post("/signup", { display_name: name.value, username: user.value, password: password.value, device: deviceName() });
+    if (made.waiting) signIn(info, "Your account was created. Once the owner has approved it, you can sign in here."); else start();
   });
 }
 function joinPage(invite) {
@@ -77,7 +87,7 @@ async function start() {
       await post("/pair", { code: decodeURIComponent(wanted[2]), device: deviceName() });
     }
     if (wanted?.[1] === "join") { joinPage(decodeURIComponent(wanted[2])); return; }
-    try { me = await get("/me"); } catch (e) { if (e.code === "signed_out") { signIn(info.name); return; } throw e; }
+    try { me = await get("/me"); } catch (e) { if (e.code === "signed_out") { signIn(info); return; } throw e; }
     frame();
     open.add(me.root_id);
     await loadDrives();
@@ -117,12 +127,12 @@ function frame() {
   ui.main.addEventListener("drop", (e) => { if (over(e)) { e.preventDefault(); hide(); dropUpload(e.dataTransfer, folder.id); } });
 }
 function drawRail() {
-  const entry = (id, iconName, label, extra = "") => el("button", { type: "button", class: `${extra} ${view.page === id || (id === "folder" && view.page === "search") ? "on" : ""}`, "aria-current": view.page === id && "page", onclick: () => { location.hash = id === "folder" ? "" : `#/${id}`; } }, icon(iconName), label);
+  const entry = (id, iconName, label, extra = "", count = 0) => el("button", { type: "button", class: `${extra} ${view.page === id || (id === "folder" && view.page === "search") ? "on" : ""}`, "aria-current": view.page === id && "page", title: count ? `${count} waiting for approval` : null, onclick: () => { location.hash = id === "folder" ? "" : `#/${id}`; } }, icon(iconName), label, count > 0 && el("span", { class: "count" }, String(count)));
   const rows = RAIL.map((r) => entry(...r)), bin = rows.at(-1);
   bin.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("strontium/nodes")) { e.preventDefault(); bin.classList.add("drop"); } });
   bin.addEventListener("dragleave", () => bin.classList.remove("drop"));
   bin.addEventListener("drop", (e) => { bin.classList.remove("drop"); trash(JSON.parse(e.dataTransfer.getData("strontium/nodes"))); });
-  ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings", "gear", "Settings"),
+  ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings", "gear", "Settings", "", me.waiting),
     avatar(me, "button", { type: "button", "aria-label": "Your account", onclick: (e) => {
       const r = e.currentTarget.getBoundingClientRect();
       menu(r.right + 8, r.bottom, [["user", "Profile", () => { location.hash = "#/settings/profile"; }], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))], "-", ["logout", "Sign out", signOut]]);

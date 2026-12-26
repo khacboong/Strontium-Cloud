@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QRadioButton,
     QTreeWidget,
@@ -74,6 +75,10 @@ def number(text: str) -> float | None:
         return max(0.0, float(text.replace(",", "."))) if text.strip() else None
     except ValueError:
         return None
+
+
+def gb_input(quota: int | None) -> QLineEdit:
+    return text_input("" if quota is None else f"{quota / GB:g}", "No limit")
 
 
 def quota_bytes(text: str) -> int | None:
@@ -288,7 +293,7 @@ def groups_pane(client: CloudClient, me: dict) -> Pane:
 def manage_user(parent: QWidget, client: CloudClient, u: dict, me: dict, changed: Callable) -> None:
     box = Dialog(parent, u["display_name"], 500)
     path = f"/admin/users/{u['id']}"
-    quota = text_input("" if u["quota"] is None else f"{u['quota'] / GB:g}", "No limit")
+    quota = gb_input(u["quota"])
 
     def change(body: dict, close: bool = True, ok: Callable | None = None) -> None:
         def done(result) -> None:

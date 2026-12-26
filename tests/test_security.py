@@ -48,7 +48,7 @@ def test_two_factor(home, owner, monkeypatch):
 
 
 def test_every_route_needs_a_login(home, owner):
-    open_routes = {"/api/info", "/api/setup", "/api/login", "/api/join", "/api/pair", "/", "/s/{token}", "/web/{name}"}
+    open_routes = {"/api/info", "/api/setup", "/api/login", "/api/join", "/api/signup", "/api/pair", "/", "/s/{token}", "/web/{name}"}
     checked = 0
     for path, methods in all_routes(home.app.app):
         if path in open_routes or path.startswith(("/api/public/", "/dav")):
@@ -76,6 +76,10 @@ def all_routes(app):
 def test_members_cannot_use_owner_routes(home, bob):
     for method, path in [("GET", "/admin/users"), ("GET", "/admin/funnel"), ("POST", "/admin/invites"), ("GET", "/admin/invites")]:
         bob(method, path, 403, **({"json": {}} if method == "POST" else {}))
+    for method, path in [("GET", "/admin/signups"), ("DELETE", "/admin/signups"), ("POST", "/admin/signups/x/approve"), ("DELETE", "/admin/signups/x")]:
+        bob(method, path, 403)
+    bob("PUT", "/admin/signups", 403, json={"mode": "open"})
+    assert bob.me["waiting"] == 0
     bob("PUT", "/admin/funnel", 403, json={"provider": "ngrok", "access": "anyone"})
 
 
@@ -184,6 +188,77 @@ def test_disabling_and_password_change_end_sessions(home, owner, bob):
     owner("PATCH", f"/admin/users/{bob.me['id']}", json={"disabled": True})
     bob("GET", "/me", 401)
     login(home, 403, username="bob", password="another fine password")
+
+
+def sign_up(client, username="carol", password=PASSWORD, **more):
+    return client.post("/api/signup", json={"username": username, "password": password, "display_name": "Carol", **more})
+
+
+def test_new_accounts_wait_for_the_owner(home, owner, cloud):
+    before = owner("GET", "/revision")
+    made = sign_up(home)
+    assert made.json() == {"waiting": True} and "set-cookie" not in made.headers
+    assert login(home, 403, username="carol")["code"] == "waiting"
+    assert login(home, 401, username="carol", password="wrong wrong wrong")["code"] == "wrong_login"
+    assert "Carol" not in str(owner("GET", "/people")) and "$argon2" not in str(owner("GET", "/admin/signups"))
+    assert sign_up(home, "CAROL").status_code == 409 and sign_up(home, "ada").status_code == 409
+    assert owner.me["waiting"] == 1 and owner("GET", "/revision") != before
+    asked = owner("GET", "/admin/signups")["waiting"][0]
+    owner("POST", f"/admin/signups/{asked['id']}/approve")
+    owner("POST", f"/admin/signups/{asked['id']}/approve", 404)
+    carol = Api(home, login(home, 200, username="carol")["token"])
+    assert carol.me["role"] == "member" and carol.me["quota"] == 30 * 10**9 and owner.me["waiting"] == 0
+
+    sign_up(home, "dave")
+    owner("DELETE", f"/admin/signups/{owner('GET', '/admin/signups')['waiting'][0]['id']}")
+    login(home, 401, username="dave")
+
+
+def test_a_waiting_name_does_not_block_an_invite(home, owner, join):
+    sign_up(home, "erin", "some other password")
+    join("erin")
+    login(home, 200, username="erin")
+    login(home, 401, username="erin", password="some other password")
+    asked = owner("GET", "/admin/signups")["waiting"][0]
+    owner("POST", f"/admin/signups/{asked['id']}/approve", 409)
+    assert owner.me["waiting"] == 1  # still there to decline
+    owner("DELETE", "/admin/signups")
+    assert owner.me["waiting"] == 0
+
+
+def test_owner_can_open_or_close_sign_up(home, owner):
+    owner("PUT", "/admin/signups", 400, json={"mode": "everyone"})
+    owner("PUT", "/admin/signups", json={"mode": "open", "quota": 5000})
+    assert home.get("/api/info").json()["signup"] == "open"
+    carol = Api(home, sign_up(home, role="owner", quota=None).json()["token"])
+    assert carol.me["quota"] == 5000 and carol.me["role"] == "member"
+    owner("PUT", "/admin/signups", json={"mode": "off"})
+    assert home.get("/api/info").json()["signup"] == "off" and sign_up(home, "dave").status_code == 403
+
+
+def test_sign_up_is_limited(home, cloud, owner):
+    from strontium.server.routes_accounts import MAX_WAITING
+
+    assert sign_up(home, "x y").status_code == 400 and sign_up(home, password="short").status_code == 400
+    codes = [sign_up(home, f"bot{i}").status_code for i in range(9)]
+    assert codes == [200] * 8 + [429]
+    with cloud.db.tx() as c:
+        for i in range(MAX_WAITING):
+            c.execute("INSERT INTO signups VALUES (?,?,'','',0,0)", (f"i{i}", f"n{i}"))
+    cloud.throttle.clear("signup 192.168.1.5")
+    assert sign_up(home, "late").json()["code"] == "full"
+
+
+def test_sign_up_before_setup_and_from_outside(home, outside, cloud):
+    assert sign_up(home).status_code == 403  # the first account is always the owner's, made with the setup code
+    body = {"username": "ada", "password": PASSWORD, "setup_code": cloud.setup_code}
+    owner = Api(home, home.post("/api/setup", json=body).json()["token"])
+    for access, two_factor, works in [("devices", False, False), ("anyone", True, False), ("anyone", False, True)]:
+        set_access(cloud, access)
+        cloud.db.set_setting("outside_needs_2fa", two_factor)
+        assert (outside.get("/api/info").json()["signup"] != "off") == works
+        assert sign_up(outside).status_code == (200 if works else 403)
+    assert owner("GET", "/admin/signups")["waiting"][0]["outside"]
 
 
 @pytest.mark.parametrize("password", ["short", "aaaaaaaaaaaa", "1234567890", "carol12345"])

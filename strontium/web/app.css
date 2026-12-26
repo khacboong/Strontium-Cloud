@@ -70,6 +70,8 @@ select { width: auto; }
 .rail button:hover { color: #fff; background: rgb(255 255 255 / .07); }
 .rail button.on { color: #fff; background: rgb(255 255 255 / .13); }
 .rail button.on .icon { color: var(--rail-accent, #58cda5); }
+.rail button { position: relative; }
+.rail .count { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 17px; padding: 0 4px; border-radius: 9px; background: #d63a2f; color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
 .rail button.drop { outline: 2px solid #fff; outline-offset: -2px; }
 .rail button.avatar { width: 38px; height: 38px; margin-top: 8px; padding: 0; border-radius: 50%; justify-content: center; background: var(--accent); color: var(--on-accent); font-size: 15px; }
 .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 600; border: 0; flex: none; overflow: hidden; padding: 0; }

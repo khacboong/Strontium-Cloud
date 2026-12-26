@@ -477,6 +477,7 @@ class Window(QMainWindow):
             self.me, self.picture = got
             self.name.setText(self.me["cloud_name"])
             self.setWindowTitle(self.me["cloud_name"])
+            self.pages["settings"].show_count(self.me.get("waiting", 0))
             self.face.setIcon(QIcon(avatar(self.me["display_name"], 36, self.picture)))
 
         def work():
@@ -489,6 +490,7 @@ class Window(QMainWindow):
     # ---- drawing ------------------------------------------------------------------
 
     def _draw(self) -> None:
+        self.pages["settings"].show_count(self.me.get("waiting", 0))
         kept = {n["id"] for n in self.selection()}
         places = [v.verticalScrollBar().value() for v in (self.list, self.grid)]
         self.model.show(self.nodes, self.page)
