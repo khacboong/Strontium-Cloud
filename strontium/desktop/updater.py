@@ -92,7 +92,10 @@ def prepare(client: CloudClient, found: dict, build: dict, progress: Callable, c
     if inside.get("version") != found["version"]:
         raise apps.BadPackage("The package holds another version than it says.")
     if any(inside.get(name) != build[name] for name in KEPT):
-        apps.write_build(new, {**inside, **{name: build[name] for name in KEPT}})
+        try:
+            apps.write_build(new, {**inside, **{name: build[name] for name in KEPT}})
+        except apps.BadPackage as e:  # macOS can't seal a broken program
+            raise DoesNotStart(str(e)) from e
     try_out(new, found["version"])
     return new
 

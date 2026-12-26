@@ -117,7 +117,10 @@ def check_updates(tmp: Path, client: Client, made: Path, folder: Path) -> None:
 
     def break_program(app: Path) -> None:
         path = apps.program(app)
-        path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+        if os.name == "nt":
+            path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+        else:  # it can be started, but it fails
+            path.write_text("#!/bin/sh\nexit 1\n", "ascii")
 
     put("0.0.2")
     forge()
