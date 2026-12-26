@@ -1,2 +1,204 @@
-# Strontium-Cloud
-A simple self-hosting cloud for free that you can setup at home and use it everywhere you want!
+# Strontium Cloud
+
+Your files. Your hardware. Your cloud.
+
+Strontium Cloud turns a computer you own into a private cloud drive for you, your family or your class. You use it in a desktop app or in any browser, and **the same link works for both**. It is free and written in Python with PySide6.
+
+![The desktop app with folders on the left, files in the middle and details on the right](docs/desktop.png)
+
+- [Set it up](#set-it-up)
+- [Open it on other devices](#open-it-on-other-devices)
+- [Invite people and share](#invite-people-and-share)
+- [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
+- [Sync and photo backup](#sync-and-photo-backup)
+- [Security](#security)
+- [Backups, updates and problems](#backups-updates-and-problems)
+- [What it can't do yet](#what-it-cant-do-yet)
+
+## What you get
+
+- Folder tree with drag and drop, list and grid views, search, stars, trash with 30 days to restore
+- Previews for photos, videos, music, PDFs, Office files, text and code
+- Up to 100 earlier versions of each file, comments and an activity history
+- Text, Markdown and code files that several people can edit at the same time
+- Accounts with private drives, storage limits, two-factor login and groups, plus shared drives
+- Sharing with people, with keys, or with public links that can have a password and an end date
+- Folder sync and photo backup in the desktop app
+- Every upload is checked: the server compares the SHA-256 of what arrived with the original. Folders travel as one ZIP and are unpacked on the server.
+
+## Set it up
+
+Do this once, on the computer that will store the files. It has to be on when you want to use the cloud.
+
+1. Install **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH**.
+2. Download this project: **Code > Download ZIP** above, then unpack it. Or run `git clone https://github.com/khacboong/Strontium-Cloud.git`.
+3. Start it.
+   - **Windows:** double-click `start.bat`
+   - **macOS and Linux:** open a terminal in the folder and run `./start.sh`
+
+   The first start downloads what it needs and takes a few minutes.
+4. Choose **Set up here** and create the owner account. If Windows asks about the firewall, allow **private networks**.
+
+That's it. Drop some files into the window. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
+
+Optional: install [LibreOffice](https://www.libreoffice.org/download/) on the same computer. Office previews then look like the real document. Without it you get a simpler view.
+
+<details>
+<summary><b>A home server without a screen</b></summary>
+
+Run `./start.sh server` (Windows: `start.bat server`). It prints its addresses and a setup code. Open the network address in a browser on another device and enter the code to create the owner account.
+
+To start it with a Linux computer, save this as `/etc/systemd/system/strontium.service`, change the user and the path, and run `sudo systemctl enable --now strontium`:
+
+```ini
+[Unit]
+Description=Strontium Cloud
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=YOUR_USER
+ExecStart=/home/YOUR_USER/Strontium-Cloud/start.sh server
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Useful options: `--data FOLDER` (where files are stored), `--port`, `--funnel-port`, `--host 127.0.0.1` (hide it from the home network). `--help` lists all.
+
+</details>
+
+<details>
+<summary><b>Start the desktop app when you sign in</b></summary>
+
+- **Windows:** press Win+R, enter `shell:startup`, and put a shortcut to `start.bat` in the folder that opens. Add ` --hidden` to the end of the shortcut's target to start in the tray.
+- **Linux:** add `/path/to/Strontium-Cloud/start.sh --hidden` to your desktop's startup programs.
+
+</details>
+
+## Open it on other devices
+
+Find your link in the account menu at the top right: **Copy link to this cloud**.
+
+| Where you are | Link |
+| --- | --- |
+| On the home computer | `http://localhost:8765` |
+| On your home network | `https://192.168.x.x:8765` |
+| Anywhere, with Funnel on | the `https://` address Funnel shows |
+
+- **Browser:** open the link and sign in.
+- **Desktop app:** run `start.bat` or `./start.sh` on that computer and paste the same link. Clouds on your home network are also listed by themselves.
+- **Phone:** choose **Connect a phone** in the account menu and scan the code. It works once, and signs the phone in without typing a password.
+
+**On the home network, the browser warns about the certificate the first time.** Nobody issues certificates for home addresses, so your cloud makes its own. You can compare it with the fingerprint under **Manage this cloud > General**, then continue. The desktop app remembers the certificate and refuses any other. Funnel addresses don't show this warning, and neither does `localhost`.
+
+## Invite people and share
+
+**Invite:** account menu > **Manage this cloud > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app. Under **People** you can change limits, reset passwords and turn accounts off.
+
+**Share a file or folder:** right-click > **Share**.
+
+- **People:** pick someone, or a group, and choose view, comment or edit. It appears under their **Shared with me**. Remove them whenever you like.
+- **Share key:** a short code that people with an account type in. Set when it ends and how many people can use it. Cancelling a key takes access away from everyone who used it.
+- **Public link:** opens without an account. You can add a password and an end date.
+
+People outside your home need Funnel set to **Anyone I share with**.
+
+## Reach it from anywhere with Funnel
+
+Funnel opens an encrypted tunnel, so you don't change anything on your router. It's off until the owner turns it on under account menu > **Funnel**.
+
+**First choose who can reach the cloud:**
+
+- **Home network only:** nothing is reachable from outside.
+- **My devices:** only devices that signed in at home, or were connected with a code, work from outside.
+- **Anyone I share with:** people can sign in from anywhere, and public links work.
+
+**Then choose the tunnel:**
+
+| Tunnel | Good for | What to do |
+| --- | --- | --- |
+| **Tailscale** (recommended) | A steady address for free | [Install it](https://tailscale.com/download) on the home computer and sign in, then press Apply. If Tailscale asks you to allow Funnel, the page shows the link. With **My devices**, install Tailscale on those devices too. |
+| **Cloudflare quick tunnel** | Trying it out, no account | [Install cloudflared](https://developers.cloudflare.com/tunnel/downloads/) and press Apply. The address changes at every start, and Cloudflare means it for testing only. |
+| **Cloudflare Tunnel** | Your own domain | Create a tunnel in the Cloudflare dashboard, point its hostname at `http://localhost:8766`, and paste the address and token. |
+| **ngrok** | Quick setup with an account | [Install it](https://ngrok.com/download) and paste your authtoken. The free plan has a small monthly data limit, which photos and videos use up fast. |
+| **My own** | You already run a proxy | Point it at `http://localhost:8766` and enter its public `https://` address. |
+
+Always point a tunnel at port **8766**, never at 8765. That is how the cloud knows that a visitor comes from outside.
+
+## Sync and photo backup
+
+**Computers:** press the sync button next to your picture.
+
+- **Sync a folder** keeps a folder on this computer and My Drive the same. If a file changed on both sides, both versions are kept. Files that sync deletes go to a trash first, and it stops and asks before it deletes many files at once.
+- **Photo backup** copies new photos and videos to `Photos/year/month`. It never deletes anything from your computer.
+
+**Phones:** there is no Strontium Cloud phone app. The website works on phones, and you can upload photos there by hand. For automatic sync and photo backup, use any app that supports **WebDAV**. Under your account > **Phone and app sync**, create an app password, then enter the address, username and password it shows. Some phone apps refuse the home certificate, so use your Funnel address with those.
+
+## Security
+
+No system is unhackable, and this one hasn't been audited by anyone independent. It is built to make break-ins hard and to limit the damage:
+
+- All traffic between devices is encrypted. Plain `http://` works only on the home computer itself.
+- Passwords are stored as Argon2 hashes, sign-in tokens only as hashes, and repeated wrong guesses are slowed down and blocked.
+- Two-factor login is available to everyone. **Turn it on for the owner before you open Funnel.** You can also require it for every sign-in from outside.
+- Every request checks the person's rights to that one file. Invites, keys and device codes are random and can expire.
+- Uploaded files are never run or shown as web pages on the cloud's address, and ZIP files can't write outside their folder.
+
+Checking uploads happens while the data is moving, so it hardly costs any time.
+
+What you should know:
+
+- **Files are not encrypted on the home computer's disk.** Someone who has that computer can read them. Turn on BitLocker, FileVault or LUKS there.
+- The owner of the cloud runs the server, and so could read everything stored on it.
+- The desktop app keeps its sign-in in your user profile. Sign lost devices out under your account > **Devices**.
+- Keep the home computer, Python and Strontium Cloud up to date.
+
+## Backups, updates and problems
+
+**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its data folder to another disk:
+
+| System | Data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\StrontiumCloud\server` |
+| macOS | `~/Library/Application Support/StrontiumCloud/server` |
+| Linux | `~/.local/share/strontium-cloud/server` |
+
+Files are stored under their checksums, not their names, so restore the whole folder rather than single files.
+
+**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your data is in the folder above and isn't touched.
+
+| Problem | What helps |
+| --- | --- |
+| Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
+| "Port 8765 is already in use" | It is already running. Look in the tray. |
+| The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
+| Someone lost their two-factor phone | They can use a recovery code, or the owner turns it off under **People > Manage**. |
+| HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
+
+## What it can't do yet
+
+- **No phone app.** Phones use the website, and a WebDAV app for automatic backup.
+- **Live editing is for text, Markdown and code.** Word, Excel and PowerPoint files open as previews. To change one, edit it in a synced folder.
+- Search looks inside text and Office files, but not inside PDFs or pictures.
+- The desktop app is started from the project folder. There is no installer yet.
+- Tested automatically on Linux, Windows and macOS. **Not tested yet:** the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
+
+## For developers
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[desktop,dev]"
+pytest -n auto
+ruff check .
+```
+
+| Folder | What's in it |
+| --- | --- |
+| `strontium/server` | FastAPI server, SQLite database, Funnel, live editing, WebDAV |
+| `strontium/web` | The browser version: plain HTML, CSS and JavaScript, no build step |
+| `strontium/client` | Connection, checked transfers, sync and photo backup |
+| `strontium/desktop` | The PySide6 app |
+
+[MIT license](LICENSE)
