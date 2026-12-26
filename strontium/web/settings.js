@@ -1,0 +1,277 @@
+// The settings page. Each section returns what goes on the page when it is opened.
+import { api, del, get, patch, post, put } from "./api.js";
+import { copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
+import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, size, toast, when } from "./ui.js";
+
+const theme = window.strontiumTheme;
+
+function appearance(reload) {
+  const mode = (id, label, sample) => el("button", { type: "button", class: theme.mode === id ? "on" : "", "aria-pressed": theme.mode === id, onclick: () => { theme.set({ mode: id }); reload(); } }, el("div", { class: `sample ${sample}` }, el("i"), el("span")), label);
+  const names = { green: "Green", blue: "Blue", violet: "Violet", red: "Red", orange: "Orange", slate: "Slate" }, own = !(theme.color in theme.COLORS);
+  const dots = Object.entries(theme.COLORS).map(([id, color]) => {
+    const dot = el("button", { type: "button", class: theme.color === id ? "on" : "", title: names[id], "aria-label": names[id], "aria-pressed": theme.color === id, onclick: () => { theme.set({ color: id }); reload(); } }, theme.color === id && icon("check"));
+    dot.style.background = color;
+    return dot;
+  });
+  const input = el("input", { type: "color", value: own ? theme.color : theme.COLORS[theme.color], "aria-label": "Your own color", oninput: () => theme.set({ color: input.value }), onchange: () => reload() });
+  return [
+    el("h3", {}, "Light or dark"), el("div", { class: "themes" }, mode("system", "Automatic", "half"), mode("light", "Light", ""), mode("dark", "Dark", "dark")),
+    el("h3", {}, "Color"), el("div", { class: "colors" }, dots, el("label", {}, input, own ? "Your own color" : "Pick your own")),
+    el("p", { class: "muted" }, "Colors are adjusted a little when needed, so that text stays easy to read. This is saved in this browser."),
+  ];
+}
+
+function storage() {
+  const box = el("div", { class: "col" });
+  let timer, moving = false;
+  const bar = (s) => { const fill = el("i"); fill.style.width = `${Math.round((100 * s.done) / Math.max(1, s.total))}%`; return el("div", { class: "meter" }, fill); };
+  const draw = (s) => {
+    const path = el("input", { placeholder: "/Volumes/My disk", "aria-label": "New folder" }), error = el("p", { class: "error small" });
+    const busy = s.state === "copying" || s.state === "finishing";
+    box.replaceChildren(...[
+      el("div", { class: "card" }, el("h3", {}, "Current folder"), el("div", { class: "code" }, s.path), el("p", { class: "muted" }, `All uploaded files, versions and the database with accounts are in here. ${size(s.size)} used, ${size(s.free)} free on this disk.`)),
+      s.state === "error" && el("p", { class: "error" }, s.message), s.state === "done" && moving && el("p", {}, "Everything was moved and checked."),
+      busy && el("div", { class: "card" }, el("h3", {}, s.state === "copying" ? "Copying and checking your files" : "Restarting with the new folder"), bar(s), el("p", { class: "muted" }, `To ${s.target}. You can keep using your cloud. At the end it restarts, which takes a moment.`),
+        s.state === "copying" && button("Stop", () => attempt(() => post("/storage/cancel")))),
+      !busy && s.here && !s.fixed && el("div", { class: "card" }, el("h3", {}, "Move to another folder or disk"),
+        el("p", { class: "muted" }, "Enter the whole path of a folder on this computer. Everything is copied and checked first. The old folder stays until you delete it."), path, error,
+        button("Move", () => attempt(async () => {
+          const plan = await post("/storage/check", { folder: path.value });
+          if (!(await confirm("Move everything?", `${size(plan.size)} is copied to ${plan.target}. The cloud restarts at the end, so let running uploads finish first.`, "Move", "primary"))) return;
+          await post("/storage/move", { folder: path.value });
+          moving = true;
+          load();
+        }, error), "primary")),
+      !s.here && el("p", { class: "muted" }, "To move everything to another folder or disk, open this page on the server's own computer."),
+      s.fixed && el("p", { class: "muted" }, "This folder was set with --data when the server was started, so change it there."),
+      !busy && s.old.map((o) => el("div", { class: "card" }, el("h3", {}, "Old copy"), el("div", { class: "code" }, o.path), el("p", { class: "muted" }, `${size(o.size)}. It isn't used any more. Look around in your cloud before you delete it.`),
+        s.here && button("Delete the old copy", async () => {
+          if (await confirm("Delete the old copy?", `The files and the database in ${o.path} are deleted for good. Your cloud goes on with ${s.path}.`, "Delete for good")) await attempt(async () => { await post("/storage/delete-old", { folder: o.path }); load(); });
+        }, "danger"))),
+    ].flat().filter(Boolean));
+    clearTimeout(timer);
+    if (busy) timer = setTimeout(() => box.isConnected && load(), 700);
+  };
+  const load = async () => {
+    try { draw(await get("/storage")); } catch (e) { if (moving) setTimeout(load, 700); else throw e; } // it is restarting
+  };
+  return load().then(() => box);
+}
+
+/** What this person can change. Each entry is {id, group, icon, label, draw}. */
+export function settingsSections(me, refresh) {
+  const account = async () => {
+    const name = el("input", { value: me.display_name, maxLength: 80 });
+    const file = el("input", { type: "file", accept: "image/*", hidden: true, onchange: () => attempt(async () => {
+      const form = new FormData();
+      form.append("file", file.files[0]);
+      await api("PUT", "/me/avatar", form);
+      await refresh();
+      toast("Picture changed");
+    }) });
+    return [
+      el("div", { class: "row" }, avatar(me), el("div", { class: "grow" }, el("strong", {}, me.display_name), el("div", { class: "muted small" }, me.username)),
+        button("Change picture", () => file.click()), file),
+      field("Name", name),
+      button("Save name", () => attempt(async () => { await patch("/me", { display_name: name.value }); await refresh(); toast("Saved"); }), "primary"),
+      el("div", { class: "muted" }, `${size(me.used)} used${me.quota === null ? "" : ` of ${size(me.quota)}`}`),
+    ];
+  };
+  const security = async (reload) => {
+    const now = await get("/me"), old = el("input", { type: "password", autocomplete: "current-password" }), fresh = el("input", { type: "password", autocomplete: "new-password" });
+    const error = el("p", { class: "error small" });
+    return [
+      el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Two-factor login"), el("span", { class: `pill ${now.two_factor ? "ok" : "warn"}` }, now.two_factor ? "On" : "Off")),
+        el("p", { class: "muted" }, "Signing in also asks for a code from an authenticator app on your phone."),
+        now.two_factor
+          ? button("Turn off", async () => {
+            const password = await ask("Turn off two-factor login", "Your password", "", "Turn off", "password");
+            if (password) await attempt(async () => { await post("/me/2fa/off", { password }); reload(); });
+          }, "danger")
+          : button("Turn on", async () => {
+            const password = await ask("Turn on two-factor login", "Your password", "", "Continue", "password");
+            if (password) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
+          }, "primary")),
+      el("div", { class: "card" }, el("h3", {}, "Change password"), field("Current password", old), field("New password", fresh, "At least 10 characters. Your other devices are signed out."), error,
+        button("Change password", () => attempt(async () => { await post("/me/password", { old: old.value, new: fresh.value }); old.value = fresh.value = ""; toast("Password changed"); }, error))),
+    ];
+  };
+  const devices = async (reload) => {
+    const sessions = await get("/me/sessions");
+    return [
+      el("div", { class: "card" }, el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Connect a phone or another device"), el("p", { class: "muted" }, "Scan a code instead of typing your password. It works once.")),
+        button("Show code", () => attempt(() => pairDialog(me)), "primary", "phone"))),
+      sessions.map((s) => el("div", { class: "row" }, icon(s.kind === "app" ? "sync" : "laptop"),
+        el("div", { class: "grow" }, el("div", { class: "cut" }, s.device, s.current && " (this one)"), el("div", { class: "muted small" }, `${s.kind === "app" ? "App password. " : ""}${s.trusted ? "Connected at home" : "Connected from outside"}, last used ${when(s.seen_at)}`)),
+        !s.current && button(s.kind === "app" ? "Remove" : "Sign out", () => attempt(async () => { await del(`/me/sessions/${s.id}`); reload(); }), "danger"))),
+    ];
+  };
+  const apps = async () => {
+    const name = el("input", { placeholder: "Photo backup on my phone" }), out = el("div", { class: "col" });
+    return [
+      el("p", {}, "Apps that support WebDAV can sync files and back up photos automatically. Make a separate app password for each one."),
+      field("What is it for?", name),
+      button("Create app password", () => attempt(async () => {
+        const made = await post("/me/app-passwords", { name: name.value || "WebDAV app" });
+        out.replaceChildren(el("div", { class: "card" }, el("p", {}, "Enter these in the app. The password is shown only once."),
+          el("div", { class: "muted small" }, "Address"), copyRow(me.link + made.path), el("div", { class: "muted small" }, "Username"), copyRow(made.username), el("div", { class: "muted small" }, "Password"), copyRow(made.password)));
+      }), "primary"), out,
+    ];
+  };
+  const people = async (reload) => (await get("/admin/users")).map((u) => el("div", { class: "row" }, avatar(u),
+    el("div", { class: "grow" }, el("div", { class: "row" }, el("strong", { class: "cut" }, u.display_name), u.role === "owner" && el("span", { class: "pill" }, "Owner"),
+      u.disabled && el("span", { class: "pill bad" }, "Turned off"), u.two_factor && el("span", { class: "pill ok" }, "Two-factor")),
+    el("div", { class: "muted small" }, `${u.username}. ${size(u.used)}${u.quota === null ? "" : ` of ${size(u.quota)}`}. ${u.seen_at ? `Last seen ${when(u.seen_at)}` : "Not signed in"}`)),
+    button("Manage", () => manageUser(u, me, reload))));
+
+  const invites = async (reload) => {
+    const list = await get("/admin/invites"), note = el("input", { placeholder: "For example: Grandma" }), quota = el("input", { type: "number", min: 0, placeholder: "No limit" });
+    const uses = el("input", { type: "number", min: 1, max: 100, value: "1" }), expiry = choose(DAYS, "7"), error = el("p", { class: "error small" });
+    return [
+      list.map((i) => {
+        const spent = i.uses >= i.max_uses || (i.expires_at && i.expires_at < Date.now() / 1000);
+        return el("div", { class: "card" }, el("div", { class: "row" }, el("strong", { class: "grow" }, i.note || "Invite"), spent && el("span", { class: "pill" }, "Used up or expired"),
+          button("Remove", () => attempt(async () => { await del(`/admin/invites/${i.id}`); reload(); }), "danger")),
+        !spent && copyRow(`${linkBase(me)}/#join=${i.code}`, "Copy link"),
+        el("div", { class: "muted small" }, `Code ${i.code}. Used ${i.uses} of ${i.max_uses}. ${i.expires_at ? `Expires ${fullDate(i.expires_at)}` : "Never expires"}.`));
+      }),
+      el("div", { class: "card" }, el("h3", {}, "Invite someone"), field("Note", note), el("div", { class: "row wrap" }, field("Storage limit in GB", quota), field("How many people", uses), field("Expires", expiry)), error,
+        button("Create invite", () => attempt(async () => {
+          await post("/admin/invites", { note: note.value, quota: quota.value ? Number(quota.value) * GB : null, max_uses: Number(uses.value) || 1, days: days(expiry.value) });
+          reload();
+        }, error), "primary", "plus")),
+    ];
+  };
+  const cloudName = async () => {
+    const name = el("input", { value: me.cloud_name, maxLength: 60 });
+    return [field("Name of this cloud", name), button("Save", () => attempt(async () => { await patch("/admin/settings", { name: name.value }); await refresh(); toast("Saved"); }), "primary"),
+      el("h3", {}, "Your link"), el("p", { class: "muted" }, "Open it in any browser, or enter it in the desktop app."), copyRow(me.link),
+      me.fingerprint && [el("h3", {}, "Certificate fingerprint"), el("p", { class: "muted" }, "Browsers warn about the certificate at home, because this cloud made it itself. If they show this fingerprint, it's yours."), el("p", { class: "small" }, me.fingerprint)]];
+  };
+  const you = "You", server = "Server", owner = me.role === "owner";
+  const list = [
+    [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
+    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
+    owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
+    owner && [server, "invites", "plus", "Invites", invites], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
+  ];
+  return list.filter(Boolean).map(([group, id, iconName, label, draw]) => ({ group, id, icon: iconName, label, draw }));
+}
+
+async function twoFactorSetup({ secret, uri }) {
+  const code = el("input", { inputMode: "numeric", autocomplete: "one-time-code", maxLength: 7 }), error = el("p", { class: "error small" });
+  const image = await qrImage(uri);
+  await new Promise((resolve) => {
+    const box = dialog("Turn on two-factor login", [
+      el("p", {}, "Scan this with an authenticator app such as Google Authenticator, Aegis or 1Password. Then enter the code it shows."),
+      image, el("div", { class: "muted small" }, "Or type this secret into the app"), copyRow(secret), field("Code from the app", code), error,
+    ], { footer: [button("Turn on", () => attempt(async () => {
+      const { recovery_codes: codes } = await post("/me/2fa/confirm", { code: code.value });
+      box.querySelector(".body").replaceChildren(el("p", {}, "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you lose your phone."), copyRow(codes.join("\n")));
+      box.querySelector("footer").replaceChildren(button("Done", () => box.close(), "primary"));
+    }, error), "primary")], onclose: resolve });
+  });
+}
+
+export function groupsPane(me) {
+  return async (reload) => {
+    const { users, groups } = await get("/people");
+    const edit = (group) => {
+      const name = el("input", { value: group?.name || "" }), error = el("p", { class: "error small" });
+      const picks = users.map((u) => [u.id, el("input", { type: "checkbox", checked: group?.members.includes(u.id) }), u.display_name]);
+      const box = dialog(group ? "Edit group" : "New group", [field("Name", name), el("h3", {}, "Members"), picks.map(([, input, label]) => check(label, input)), error], {
+        footer: [button("Save", () => attempt(async () => {
+          const body = { name: name.value, members: picks.filter((p) => p[1].checked).map((p) => p[0]) };
+          await (group ? put(`/groups/${group.id}`, body) : post("/groups", body));
+          box.close();
+          reload();
+        }, error), "primary")],
+      });
+    };
+    return [
+      el("p", { class: "muted" }, "Share with a whole group at once, such as your family or a class."),
+      groups.map((g) => el("div", { class: "row" }, icon("people"), el("div", { class: "grow" }, g.name, el("div", { class: "muted small" }, users.filter((u) => g.members.includes(u.id)).map((u) => u.display_name).join(", ") || "Nobody yet")),
+        (me.role === "owner" || g.created_by === me.id) && [button("Edit", () => edit(g)), button("Delete", async () => {
+          if (await confirm(`Delete the group ${g.name}?`, "Its members lose access to everything shared with the group.", "Delete")) await attempt(async () => { await del(`/groups/${g.id}`); reload(); });
+        }, "danger")])),
+      button("New group", () => edit(null), "primary", "plus"),
+    ];
+  };
+}
+
+
+function manageUser(u, me, reload) {
+  const quota = el("input", { type: "number", min: 0, placeholder: "No limit", value: u.quota === null ? "" : String(u.quota / GB) }), own = u.id === me.id;
+  const change = (body, text) => attempt(async () => { const result = await patch(`/admin/users/${u.id}`, body); toast(text); reload(); return result; });
+  const box = dialog(u.display_name, [
+    el("div", { class: "row" }, el("div", { class: "grow" }, field("Storage limit in GB", quota)), button("Save", () => change({ set_quota: true, quota: quota.value ? Number(quota.value) * GB : null }, "Saved"), "primary")),
+    !own && [
+      el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Password"), el("p", { class: "muted" }, "Makes a temporary one and signs them out.")), button("Reset", async () => {
+        const result = await change({ reset_password: true }, "Password reset");
+        if (result) dialog("Temporary password", [el("p", {}, `Give this to ${u.display_name}. They can change it in Settings, Password and security.`), copyRow(result.temporary_password)]);
+      })),
+      u.two_factor && el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Two-factor login"), el("p", { class: "muted" }, "Turn it off if they lost their phone.")), button("Turn off", () => change({ reset_2fa: true }, "Two-factor login turned off"))),
+      el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Access"), el("p", { class: "muted" }, u.disabled ? "This person can't sign in. Their files are kept." : "Signs them out and keeps their files.")),
+        button(u.disabled ? "Turn on" : "Turn off", () => { change({ disabled: !u.disabled }, "Saved"); box.close(); })),
+      el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Delete account"), el("p", { class: "muted" }, "Deletes everything in their private drive for good.")), button("Delete", async () => {
+        if (await confirm(`Delete ${u.display_name}?`, `This deletes the account and ${size(u.used)} of files. It can't be undone.`, "Delete for good")) {
+          await attempt(async () => { await del(`/admin/users/${u.id}`); box.close(); reload(); });
+        }
+      }, "danger")),
+    ],
+  ]);
+}
+
+function funnelPane(refresh) {
+  const ACCESS = [["home", "home", "Home network only", "Funnel is off. Nothing is reachable from outside."],
+    ["devices", "laptop", "My devices", "Devices that signed in at home, or were connected with a code, work anywhere. Nobody else gets in."],
+    ["anyone", "globe", "Anyone I share with", "People can sign in from anywhere, and public links work for everyone."]];
+  return async () => {
+    let f = await get("/admin/funnel"), timer = null;
+    const state = el("div", { class: "card" }), form = el("div", { class: "col" }), pane = el("div", { class: "col" }, state, form);
+    let access = f.access, provider = f.provider;
+    const status = () => {
+      const label = { off: "Off", starting: "Starting", on: "On", error: "Problem" }[f.state];
+      state.replaceChildren(el("div", { class: "row" }, icon("globe"), el("h3", { class: "grow" }, "Funnel"), el("span", { class: `pill ${{ on: "ok", error: "bad", starting: "warn" }[f.state] || ""}` }, label)),
+        f.url ? copyRow(f.url) : el("p", { class: "muted" }, f.message || (f.state === "starting" ? "Opening the tunnel…" : "Your cloud can only be reached on the home network.")));
+      clearTimeout(timer);
+      if (f.state !== "off" && f.state !== "on" || (f.state === "on" && !f.url)) timer = setTimeout(async () => {
+        if (!pane.isConnected) return;
+        f = { ...f, ...(await get("/admin/funnel").catch(() => ({}))) };
+        status();
+        if (f.state === "on") refresh();
+      }, 1500);
+    };
+    const draw = () => {
+      const card = (on, inner, pick) => el("label", { class: `card ${on ? "on" : ""}` }, el("div", { class: "row" }, el("input", { type: "radio", checked: on, onchange: pick, name: pick.name }), inner));
+      const p = f.providers.find((x) => x.id === provider), error = el("p", { class: "error small" });
+      const url = el("input", { value: provider === f.provider ? f.custom_url : "", placeholder: "https://cloud.example.com" });
+      const token = el("input", { type: "password", autocomplete: "off", placeholder: provider === f.provider && f.has_token ? "Saved. Leave empty to keep it" : "" });
+      const need2fa = el("input", { type: "checkbox", checked: f.outside_needs_2fa });
+      form.replaceChildren(...[
+        el("h3", {}, "Who can reach your cloud?"),
+        ACCESS.map(([id, iconName, title, text]) => card(access === id, [icon(iconName), el("div", {}, el("strong", {}, title), el("div", { class: "muted small" }, text))], function access_() { access = id; draw(); })),
+        access !== "home" && [
+          el("h3", {}, "Which tunnel should it use?"),
+          f.providers.map((x) => card(provider === x.id, el("div", {}, el("strong", {}, x.name, " "), !x.installed && el("span", { class: "pill warn" }, "Not installed"), el("div", { class: "muted small" }, x.about)), function provider_() { provider = x.id; draw(); })),
+          !p.installed && el("p", {}, `Install ${p.name} on the home computer first: `, el("a", { href: p.install, target: "_blank", rel: "noreferrer" }, p.install)),
+          ["cloudflare", "custom"].includes(provider) && field("Public address", url, provider === "custom" ? `Point your tunnel at http://localhost:${f.local_port}` : `In the Cloudflare dashboard, point this hostname at http://localhost:${f.local_port}`),
+          provider === "ngrok" && field("Your ngrok address (optional)", url),
+          provider === "cloudflare" && field("Tunnel token", token),
+          provider === "ngrok" && field("ngrok authtoken", token, "Leave it empty if ngrok is already signed in on the home computer."),
+          access === "anyone" && check([el("strong", {}, "Require two-factor login from outside"), el("div", { class: "muted small" }, "People without it can only sign in at home or with a device code.")], need2fa),
+        ],
+        error,
+        button("Apply", () => attempt(async () => {
+          f = await put("/admin/funnel", { provider, access, url: ["cloudflare", "custom", "ngrok"].includes(provider) ? url.value : "", token: token.value || null, outside_needs_2fa: need2fa.checked });
+          status();
+          draw();
+          refresh();
+        }, error), "primary"),
+      ].flat(3).filter(Boolean));
+    };
+    status();
+    draw();
+    return pane;
+  };
+}

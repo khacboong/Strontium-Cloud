@@ -94,7 +94,7 @@ export function menu(x, y, entries) {
   for (const entry of entries.filter(Boolean)) {
     if (entry === "-") { if (box.lastChild && box.lastChild.tagName !== "HR") box.append(el("hr")); continue; }
     const [iconName, label, action] = entry;
-    box.append(el("button", { type: "button", role: "menuitem", onclick: () => { closeMenu(); action(); } }, icon(iconName), label));
+    box.append(el("button", { type: "button", role: "menuitem", onclick: () => { closeMenu(); action(); } }, iconName ? icon(iconName) : el("span", { class: "icon" }), label));
   }
   if (box.lastChild?.tagName === "HR") box.lastChild.remove();
   document.body.append(box);

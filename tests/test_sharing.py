@@ -103,7 +103,7 @@ def test_shared_drive(owner, join):
     drive = owner("POST", "/drives", json={"name": "Family"})
     owner("PUT", f"/drives/{drive['id']}/members/{bob.me['id']}", json={"role": "editor"})
     f = bob.upload("a.txt", b"x", parent=drive["root_id"])
-    assert [d["name"] for d in bob("GET", "/drives")] == ["My Drive", "Family"]
+    assert [d["name"] for d in bob("GET", "/drives")] == ["My files", "Family"]
     carol("GET", f"/nodes/{f['id']}", 404)
     bob("PUT", f"/drives/{drive['id']}/members/{carol.me['id']}", 403, json={"role": "viewer"})
     owner("PUT", f"/drives/{drive['id']}/members/{owner.me['id']}", 400, json={"role": "viewer"})
@@ -151,14 +151,14 @@ def test_webdav(home, owner):
     auth = (app["username"], app["password"])
     assert home.request("PROPFIND", "/dav/").status_code == 401
     assert home.request("PROPFIND", "/dav/", auth=("ada", "wrong")).status_code == 401
-    assert "My%20Drive/" in home.request("PROPFIND", "/dav/", auth=auth).text
-    assert home.request("MKCOL", "/dav/My Drive/Cam", auth=auth).status_code == 201
+    assert "My%20files/" in home.request("PROPFIND", "/dav/", auth=auth).text
+    assert home.request("MKCOL", "/dav/My files/Cam", auth=auth).status_code == 201
     headers = {"X-OC-Mtime": "1500000000"}
-    assert home.put("/dav/My Drive/Cam/a&b.jpg", content=b"pic", auth=auth, headers=headers).status_code == 201
-    listing = home.request("PROPFIND", "/dav/My Drive/Cam", auth=auth, headers={"Depth": "1"}).text
+    assert home.put("/dav/My files/Cam/a&b.jpg", content=b"pic", auth=auth, headers=headers).status_code == 201
+    listing = home.request("PROPFIND", "/dav/My files/Cam", auth=auth, headers={"Depth": "1"}).text
     assert "a%26b.jpg" in listing and "a&amp;b.jpg" in listing
-    to = {"Destination": "https://home/dav/My%20Drive/c.jpg"}
-    assert home.request("MOVE", "/dav/My Drive/Cam/a&b.jpg", auth=auth, headers=to).status_code == 201
-    assert home.get("/dav/My Drive/c.jpg", auth=auth).content == b"pic"
-    assert home.delete("/dav/My Drive/c.jpg", auth=auth).status_code == 204
+    to = {"Destination": "https://home/dav/My%20files/c.jpg"}
+    assert home.request("MOVE", "/dav/My files/Cam/a&b.jpg", auth=auth, headers=to).status_code == 201
+    assert home.get("/dav/My files/c.jpg", auth=auth).content == b"pic"
+    assert home.delete("/dav/My files/c.jpg", auth=auth).status_code == 204
     assert home.get("/api/me", headers={"Authorization": f"Bearer {app['password']}"}).status_code == 401

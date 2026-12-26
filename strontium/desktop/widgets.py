@@ -136,7 +136,7 @@ def button(text: str, action: Callable | None = None, look: str = "", icon: str 
     if look:
         made.setProperty("look", look)
     if icon:
-        made.setIcon(theme.icon(icon, "on_accent" if look == "primary" else "danger" if look == "danger" else "text"))
+        made.setIcon(theme.icon(icon, "#ffffff" if look == "dock" else "on_accent" if look == "primary" else "danger" if look == "danger" else "text"))
         made.setIconSize(QSize(18, 18))
     if action:
         made.clicked.connect(lambda: action())
@@ -294,6 +294,7 @@ class Pane(QScrollArea):
     def __init__(self, load: Callable | None = None, draw: Callable | None = None):
         super().__init__()
         self.load, self.draw = load, draw
+        self.heading = ""
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
@@ -307,12 +308,17 @@ class Pane(QScrollArea):
 
     def show_items(self, *items) -> None:
         clear(self.column)
+        if self.heading:
+            self.column.addWidget(label(self.heading, "title"))
         _fill(self.column, items)
         self.column.addStretch(1)
 
     def reload(self) -> None:
         self.request += 1
         current = self.request
+        if self.load is None:
+            self.show_items(*self.draw(None))
+            return
 
         def ok(data) -> None:
             if current == self.request:
@@ -327,7 +333,41 @@ class Pane(QScrollArea):
         run(self, self.load, ok, failed)
 
 
-class Dialog(QDialog):
+def scrolling(widget: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(widget)
+    widget.setAutoFillBackground(False)
+    area.viewport().setAutoFillBackground(False)
+    return area
+
+
+class Attempts:
+    """For pages and dialogs with an error line at the bottom."""
+
+    def say(self, text: str) -> None:
+        self.error.setText(text)
+        self.error.setVisible(bool(text))
+
+    def attempt(self, work: Callable, ok: Callable | None = None, sender: QPushButton | None = None) -> None:
+        """Run a server call. Errors are shown in the dialog, which stays open."""
+        self.say("")
+        if sender:
+            sender.setEnabled(False)
+
+        def finish(result=None, error=None) -> None:
+            if sender:
+                sender.setEnabled(True)
+            if error:
+                self.say(message_of(error))
+            elif ok:
+                ok(result)
+
+        run(self, work, finish, lambda e: finish(error=e))
+
+
+class Dialog(Attempts, QDialog):
     grows = False
 
     def __init__(self, parent: QWidget | None, title: str, width: int = 520, height: int = 0):
@@ -356,26 +396,6 @@ class Dialog(QDialog):
     def fill(self, *items) -> Dialog:
         _fill(self.column, items)
         return self
-
-    def say(self, text: str) -> None:
-        self.error.setText(text)
-        self.error.setVisible(bool(text))
-
-    def attempt(self, work: Callable, ok: Callable | None = None, sender: QPushButton | None = None) -> None:
-        """Run a server call. Errors are shown in the dialog, which stays open."""
-        self.say("")
-        if sender:
-            sender.setEnabled(False)
-
-        def finish(result=None, error=None) -> None:
-            if sender:
-                sender.setEnabled(True)
-            if error:
-                self.say(message_of(error))
-            elif ok:
-                ok(result)
-
-        run(self, work, finish, lambda e: finish(error=e))
 
 
 class TabbedDialog(Dialog):

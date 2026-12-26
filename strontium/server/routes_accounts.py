@@ -60,7 +60,7 @@ def create_user(cloud: Cloud, username: str, password: str, display_name: str, r
             )
         except sqlite3.IntegrityError as e:
             raise CloudError(409, "That username is taken.", "exists") from e
-        cloud.files.create_drive("My Drive", "personal", user_id, quota)
+        cloud.files.create_drive("My files", "personal", user_id, quota)
     return user_id
 
 

@@ -4,9 +4,12 @@ Your files. Your hardware. Your cloud.
 
 Strontium Cloud turns a computer you own into a private cloud drive for you, your family or your class. You use it in a desktop app or in any browser, and **the same link works for both**. It is free and written in Python with PySide6.
 
-![The desktop app with folders on the left, files in the middle and details on the right](docs/desktop.png)
+![The desktop app: pages at the far left, then the folder tree, then the files](docs/desktop.png)
+
+![The browser version with dark mode and another color](docs/browser.png)
 
 - [Set it up](#set-it-up)
+- [Choose where files are stored](#choose-where-files-are-stored)
 - [Open it on other devices](#open-it-on-other-devices)
 - [Build the client app](#build-the-client-app)
 - [Invite people and share](#invite-people-and-share)
@@ -18,13 +21,15 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 
 ## What you get
 
-- Folder tree with drag and drop, list and grid views, search, stars, trash with 30 days to restore
+- Folder tree with drag and drop, list and card views, search, stars, trash with 30 days to restore
 - Previews for photos, videos, music, PDFs, Office files, text and code
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
 - Accounts with private drives, storage limits, two-factor login and groups, plus shared drives
 - Sharing with people, with keys, or with public links that can have a password and an end date
 - Folder sync and photo backup in the desktop app
+- Light and dark mode, and a color of your choice
+- One storage folder that you choose, and can move to another folder or disk later
 - Every upload is checked: the server compares the SHA-256 of what arrived with the original. Folders travel as one ZIP and are unpacked on the server.
 
 ## Set it up
@@ -42,9 +47,9 @@ Do this once, on the computer that will store the files. It has to be on when yo
    - **no** uses the Python it found and installs the packages there.
 
    Some Pythons, such as Homebrew's, don't allow packages to be added, so then it only offers a new one. It remembers your answer. To change it later, run `./start.sh --choose-python` (Windows: `start.bat --choose-python`). Installing takes a few minutes.
-4. Name your server, for example *Bond Local Cloud*, and create the owner account. People see this name when they connect. You can change it later under **Manage this cloud > General**. If Windows asks about the firewall, allow **private networks**.
+4. Name your server, for example *Bond Local Cloud*, and create the owner account. People see this name when they connect. You can change it later under **Settings > Name and address**. The same page shows where files and accounts will be stored. Press **Choose another folder** there to use another folder or disk. If Windows asks about the firewall, allow **private networks**.
 
-That's it. This computer is now the server, at `localhost`, and there is only this one cloud: the app here always opens it. Drop some files into the window. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
+That's it. This computer is now the server, at `localhost`, and there is only this one cloud: the app here always opens it. Drop some files into the window. Everything else is in **Settings** at the bottom left: your profile and password, dark mode and colors, sync, and for the owner the server, people and Funnel. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
 
 Optional: install [LibreOffice](https://www.libreoffice.org/download/) on the same computer. Office previews then look like the real document. Without it you get a simpler view.
 
@@ -84,9 +89,29 @@ Useful options: `--data FOLDER` (where files are stored), `--port`, `--funnel-po
 
 </details>
 
+## Choose where files are stored
+
+One folder holds everything the server stores: the uploaded files and the database with the accounts. To move it, on the server's own computer:
+
+1. Open **Settings > Storage folder** and choose a folder, for example on another disk. An empty one is used as it is. If there is something in it already, a new folder is made inside.
+2. Confirm. The server copies everything, checks every file, and only then switches to the new folder. The cloud pauses for a moment while it switches.
+3. Look around in your cloud, then press **Delete the old copy** to free the space. Until then the old folder stays as it was.
+
+If the move is interrupted or the disk is full, the cloud keeps using the old folder. Choose the same folder again to continue.
+
+**If the disk isn't connected when the server starts,** it tells you which folder is missing and stops. It doesn't start an empty cloud. Connect the disk and start it again.
+
+Without a screen, stop the server first:
+
+- `./start.sh server --move-data /path/to/folder` moves everything there.
+- `./start.sh server --use-data /path/to/folder` uses a cloud that is already in that folder, for example after a disk got another name or you restored a backup.
+- `./start.sh server --data /path/to/folder` uses a folder for this start only.
+
+Use a disk that stays connected, not a folder that iCloud, Dropbox or a similar program syncs, because that can damage the database. Disks formatted as exFAT or FAT can't limit who may read the files, so everyone who uses that computer can.
+
 ## Open it on other devices
 
-Find your link in the account menu at the top right: **Copy link to this cloud**.
+The owner finds the link under **Settings > Name and address**.
 
 | Where you are | Link |
 | --- | --- |
@@ -96,9 +121,9 @@ Find your link in the account menu at the top right: **Copy link to this cloud**
 
 - **Browser:** open the link and sign in.
 - **Desktop app:** [build the client](#build-the-client-app) and copy it to that computer. Without building, download this project there and run `./start.sh client` (Windows: `start.bat client`).
-- **Phone:** choose **Connect a phone** in the account menu and scan the code. It works once, and signs the phone in without typing a password.
+- **Phone:** press your picture at the bottom left, choose **Connect a phone** and scan the code. It works once, and signs the phone in without typing a password.
 
-**On the home network, the browser warns about the certificate the first time.** Nobody issues certificates for home addresses, so your cloud makes its own. You can compare it with the fingerprint under **Manage this cloud > General**, then continue. The desktop app remembers the certificate and refuses any other, and a client with a locked address has it built in. Funnel addresses don't show this warning, and neither does `localhost`.
+**On the home network, the browser warns about the certificate the first time.** Nobody issues certificates for home addresses, so your cloud makes its own. You can compare it with the fingerprint under **Settings > Name and address**, then continue. The desktop app remembers the certificate and refuses any other, and a client with a locked address has it built in. Funnel addresses don't show this warning, and neither does `localhost`.
 
 ## Build the client app
 
@@ -116,7 +141,7 @@ The finished app is in the `dist` folder. What it does the first time depends on
 | `none` as the address | Asks for the address first, then shows the name and asks. |
 | An address, and changing is not allowed | Connects by itself. The app has no way to change it, so a new address means building it again. |
 
-After that it connects by itself. If changing is allowed, **Change server** is in the account menu and on the sign-in page.
+After that it connects by itself. If changing is allowed, **Change server** is under **Settings > Server address** and on the sign-in page.
 
 **Which address?**
 
@@ -132,11 +157,11 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 ## Invite people and share
 
-**Invite:** account menu > **Manage this cloud > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. Under **People** you can change limits, reset passwords and turn accounts off.
+**Invite:** **Settings > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. Under **Settings > People** you can change limits, reset passwords and turn accounts off.
 
 **Share a file or folder:** right-click > **Share**.
 
-- **People:** pick someone, or a group, and choose view, comment or edit. It appears under their **Shared with me**. Remove them whenever you like.
+- **People:** pick someone, or a group, and choose view, comment or edit. It appears under their **Shared** page. Remove them whenever you like.
 - **Share key:** a short code that people with an account type in. Set when it ends and how many people can use it. Cancelling a key takes access away from everyone who used it.
 - **Public link:** opens without an account. You can add a password and an end date.
 
@@ -144,7 +169,7 @@ People outside your home need Funnel set to **Anyone I share with**.
 
 ## Reach it from anywhere with Funnel
 
-Funnel opens an encrypted tunnel, so you don't change anything on your router. It's off until the owner turns it on under account menu > **Funnel**.
+Funnel opens an encrypted tunnel, so you don't change anything on your router. It's off until the owner turns it on under **Settings > Funnel**.
 
 **First choose who can reach the cloud:**
 
@@ -166,12 +191,12 @@ Always point a tunnel at port **8766**, never at 8765. That is how the cloud kno
 
 ## Sync and photo backup
 
-**Computers:** press the sync button next to your picture.
+**Computers:** open **Settings > Sync and photo backup** in the desktop app.
 
-- **Sync a folder** keeps a folder on this computer and My Drive the same. If a file changed on both sides, both versions are kept. Files that sync deletes go to a trash first, and it stops and asks before it deletes many files at once.
+- **Sync a folder** keeps a folder on this computer and My files the same. If a file changed on both sides, both versions are kept. Files that sync deletes go to a trash first, and it stops and asks before it deletes many files at once.
 - **Photo backup** copies new photos and videos to `Photos/year/month`. It never deletes anything from your computer.
 
-**Phones:** there is no Strontium Cloud phone app. The website works on phones, and you can upload photos there by hand. For automatic sync and photo backup, use any app that supports **WebDAV**. Under your account > **Phone and app sync**, create an app password, then enter the address, username and password it shows. Some phone apps refuse the home certificate, so use your Funnel address with those.
+**Phones:** there is no Strontium Cloud phone app. The website works on phones, and you can upload photos there by hand. For automatic sync and photo backup, use any app that supports **WebDAV**. Under **Settings > Phone and app sync**, create an app password, then enter the address, username and password it shows. Some phone apps refuse the home certificate, so use your Funnel address with those.
 
 ## Security
 
@@ -189,30 +214,31 @@ What you should know:
 
 - **Files are not encrypted on the home computer's disk.** Someone who has that computer can read them. Turn on BitLocker, FileVault or LUKS there.
 - The owner of the cloud runs the server, and so could read everything stored on it.
-- The desktop app keeps its sign-in in your user profile. Sign lost devices out under your account > **Devices**.
+- The desktop app keeps its sign-in in your user profile. Sign lost devices out under **Settings > Devices**.
 - Keep the home computer, Python and Strontium Cloud up to date.
 
 ## Backups, updates and problems
 
-**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its data folder to another disk:
+**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you moved it, that is:
 
-| System | Data folder |
+| System | Storage folder |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\StrontiumCloud\server` |
 | macOS | `~/Library/Application Support/StrontiumCloud/server` |
 | Linux | `~/.local/share/strontium-cloud/server` |
 
-Files are stored under their checksums, not their names, so restore the whole folder rather than single files.
+Files are stored under their checksums, not their names, so restore the whole folder rather than single files. To use a restored folder, run `./start.sh server --use-data FOLDER`.
 
-**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your data is in the folder above and isn't touched.
+**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your storage folder isn't touched.
 
 | Problem | What helps |
 | --- | --- |
 | A client says it isn't the server it was set to use | The server was set up again and has a new certificate. Choose **Change server** and check it again, or build a client with a locked address again. |
+| "Your files are stored in …, but that folder isn't there" | Connect the disk it is on. If its folder got another name, run `./start.sh server --use-data FOLDER`. |
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
 | "Port 8765 is already in use" | It is already running. Look in the tray. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
-| Someone lost their two-factor phone | They can use a recovery code, or the owner turns it off under **People > Manage**. |
+| Someone lost their two-factor phone | They can use a recovery code, or the owner turns it off under **Settings > People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
 
 **When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.

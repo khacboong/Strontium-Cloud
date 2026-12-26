@@ -17,20 +17,65 @@ WEB = Path(__file__).parent.parent / "web"
 ICONS: dict[str, str] = json.loads((WEB / "icons.json").read_text("utf-8"))
 
 LIGHT = {
-    "bg": "#f6f8fc", "surface": "#ffffff", "raised": "#ffffff", "sunken": "#eef2f9", "text": "#1b2230", "muted": "#5b6577",
-    "line": "#dde3ed", "accent": "#2563eb", "accent_text": "#1d4fc4", "on_accent": "#ffffff", "select": "#dbe7fe",
-    "hover": "#edf1f8", "danger": "#c22f2f", "ok": "#177a4b", "warn": "#96610a", "doc": "#2563eb", "sheet": "#17834f",
-    "slides": "#c2710c", "pdf": "#cf3737", "photo": "#8a46c9", "video": "#c2387d", "audio": "#0d8192", "code": "#5563d6",
-    "folder": "#64748b", "file": "#5b6577", "archive": "#5b6577",
+    "bg": "#eef1ef", "surface": "#ffffff", "raised": "#ffffff", "sunken": "#e6ebe8", "text": "#16211d", "muted": "#566460",
+    "line": "#d5dcd8", "hover": "#f0f3f1", "rail": "#14201c", "rail_text": "#a9bab3", "danger": "#b3261e", "ok": "#17784a",
+    "warn": "#8f5a06", "doc": "#2f63c9", "sheet": "#1b7d4c", "slides": "#b4600c", "pdf": "#c23434", "photo": "#8442bd",
+    "video": "#b83478", "audio": "#0c7888", "code": "#5059c4", "file": "#566460", "archive": "#566460",
 }  # fmt: skip
 DARK = {
-    "bg": "#12151b", "surface": "#1a1e26", "raised": "#222732", "sunken": "#232936", "text": "#e6eaf2", "muted": "#9ca7ba",
-    "line": "#2e3542", "accent": "#5b8df6", "accent_text": "#9dbcfb", "on_accent": "#0c1526", "select": "#243a66",
-    "hover": "#252b37", "danger": "#f08080", "ok": "#62c795", "warn": "#e2b25c", "doc": "#7aa5f8", "sheet": "#5cc08d",
-    "slides": "#e8a550", "pdf": "#f07f7f", "photo": "#bd8cec", "video": "#ee84b4", "audio": "#58c0cf", "code": "#9aa4f4",
-    "folder": "#94a3b8", "file": "#9ca7ba", "archive": "#9ca7ba",
+    "bg": "#0f1513", "surface": "#161e1b", "raised": "#1f2926", "sunken": "#232d2a", "text": "#e5ece9", "muted": "#9baaa4",
+    "line": "#2c3733", "hover": "#1e2724", "rail": "#0a0f0d", "rail_text": "#93a49d", "danger": "#f2897f", "ok": "#65c896",
+    "warn": "#e0b060", "doc": "#82a9f4", "sheet": "#63c491", "slides": "#e6a656", "pdf": "#f08383", "photo": "#c093ea",
+    "video": "#ea87b4", "audio": "#5fc0ce", "code": "#a1a9f2", "file": "#9baaa4", "archive": "#9baaa4",
 }  # fmt: skip
-C = dict(LIGHT)  # the colors in use
+COLORS = {"green": "#0b7a5c", "blue": "#2563c9", "violet": "#6d4bd1", "red": "#c03050", "orange": "#b4560f", "slate": "#475a66"}
+
+
+def _parts(color: str) -> list[float]:
+    return [int(color[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+def _hex(rgb: list[float]) -> str:
+    return "#" + "".join(f"{round(v):02x}" for v in rgb)
+
+
+def _mix(a: list[float], b: list[float], share: float) -> list[float]:
+    return [x * share + y * (1 - share) for x, y in zip(a, b, strict=True)]
+
+
+def _contrast(a: list[float], b: list[float]) -> float:
+    def light(rgb: list[float]) -> float:
+        r, g, b = (v / 255 / 12.92 if v / 255 <= 0.04045 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in rgb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    high, low = sorted((light(a), light(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def mixed(color: str, share: float, onto: str = "surface") -> str:
+    """A light tint, for example behind an icon."""
+    return _hex(_mix(_parts(C.get(color, color)), _parts(C.get(onto, onto)), share))
+
+
+def shades(color: str, dark: bool) -> dict[str, str]:
+    """Any color works: it is made darker or lighter until text in it can be read. web/theme.js does the same."""
+    picked, surface = _parts(COLORS.get(color, color)), _parts((DARK if dark else LIGHT)["surface"])
+
+    def fit(back: list[float], need: float, towards: list[float]) -> list[float]:
+        for step in range(20):
+            made = _mix(picked, towards, 1 - step / 20)
+            if _contrast(made, back) >= need:
+                return made
+        return towards
+
+    accent = fit(surface, 7 if dark else 5, [255] * 3 if dark else [0] * 3)
+    return {
+        "accent": _hex(accent), "accent_text": _hex(accent), "folder": _hex(accent), "on_accent": "#0a1512" if dark else "#ffffff",
+        "select": _hex(_mix(accent, surface, 0.22 if dark else 0.14)), "rail_accent": _hex(fit(_parts(LIGHT["rail"]), 7, [255] * 3)),
+    }  # fmt: skip
+
+
+C = {**LIGHT, **shades("green", False)}  # the colors in use
 
 
 def pixmap(name: str, color: str = "text", size: int = 20) -> QPixmap:
@@ -75,9 +120,10 @@ def is_dark(choice: str) -> bool:
     return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
 
-def apply(app: QApplication, choice: str = "system") -> None:
+def apply(app: QApplication, choice: str = "system", color: str = "green") -> None:
+    dark = is_dark(choice)
     C.clear()
-    C.update(DARK if is_dark(choice) else LIGHT)
+    C.update({**(DARK if dark else LIGHT), **shades(color, dark)})
     app.setStyle("Fusion")
     palette = QPalette()
     for role, key in (
@@ -97,7 +143,7 @@ STYLE = """
 * { font-size: 13px; }
 QToolTip { background: %(raised)s; color: %(text)s; border: 1px solid %(line)s; padding: 5px; }
 QLabel { background: transparent; }
-QLabel[look="title"] { font-size: 21px; font-weight: 500; }
+QLabel[look="title"] { font-size: 23px; font-weight: 700; }
 QLabel[look="heading"] { font-size: 16px; font-weight: 600; }
 QLabel[look="strong"] { font-weight: 600; }
 QLabel[look="muted"] { color: %(muted)s; }
@@ -115,11 +161,15 @@ QPushButton[look="primary"] { background: %(accent)s; color: %(on_accent)s; bord
 QPushButton[look="primary"]:disabled { background: %(sunken)s; color: %(muted)s; border-color: %(line)s; }
 QPushButton[look="danger"] { color: %(danger)s; }
 QPushButton[look="link"] { border: 0; background: transparent; color: %(accent_text)s; padding: 4px 0; text-align: left; }
-QPushButton[look="new"] { background: %(raised)s; border-radius: 15px; padding: 13px 22px 13px 14px; font-weight: 600; font-size: 14px; }
-QPushButton[look="new"]:hover { background: %(hover)s; }
-QPushButton[look="crumb"] { border: 0; background: transparent; font-size: 18px; padding: 4px 8px; }
-QPushButton[look="crumb"]:hover, QPushButton[look="crumb"][drop="true"] { background: %(select)s; }
-QToolButton { border: 0; border-radius: 17px; padding: 7px; background: transparent; }
+QPushButton[look="crumb"] { border: 0; background: transparent; color: %(muted)s; padding: 2px 7px 2px 0; }
+QPushButton[look="tool"] { padding: 6px 11px; }
+QPushButton[look="page"] { border: 0; background: transparent; text-align: left; padding: 9px 10px; }
+QPushButton[look="page"]:hover { background: %(sunken)s; }
+QPushButton[look="page"]:checked { background: %(select)s; color: %(accent)s; font-weight: 600; }
+QPushButton[look="theme"] { padding: 8px; text-align: left; border: 2px solid %(line)s; border-radius: 12px; }
+QPushButton[look="theme"]:checked { border-color: %(accent)s; }
+QPushButton[look="crumb"]:hover { color: %(accent)s; }
+QToolButton { border: 0; border-radius: 8px; padding: 7px; background: transparent; }
 QToolButton:hover { background: %(hover)s; }
 QToolButton:focus { background: %(hover)s; }
 QToolButton:checked { background: %(select)s; }
@@ -128,30 +178,38 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
   background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; padding: 8px 10px;
   selection-background-color: %(accent)s; selection-color: %(on_accent)s; }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border-color: %(accent)s; }
-QLineEdit#search { border-radius: 21px; background: %(sunken)s; padding: 11px 14px; border-color: %(sunken)s; font-size: 14px; }
-QLineEdit#search:focus { background: %(surface)s; border-color: %(line)s; }
+QLineEdit#search { background: %(sunken)s; border-color: %(sunken)s; }
+QLineEdit#search:focus { background: %(surface)s; border-color: %(accent)s; }
 QComboBox::drop-down { border: 0; width: 28px; }
 QComboBox::down-arrow { image: url("%(arrow)s"); width: 16px; height: 16px; }
 QComboBox QAbstractItemView { background: %(raised)s; border: 1px solid %(line)s; selection-background-color: %(select)s; selection-color: %(text)s; outline: 0; }
 
-QFrame#panel { background: %(surface)s; border: 1px solid %(line)s; border-right: 0; border-bottom: 0; border-top-left-radius: 16px; }
+QFrame#rail { background: %(rail)s; }
+QFrame#rail QToolButton { color: %(rail_text)s; font-size: 11px; font-weight: 600; border-radius: 10px; padding: 7px 2px 6px; }
+QFrame#rail QToolButton:hover, QFrame#rail QToolButton:focus { background: rgba(255, 255, 255, 18); color: #ffffff; }
+QFrame#rail QToolButton:checked, QFrame#rail QToolButton[drop="true"] { background: rgba(255, 255, 255, 34); color: #ffffff; }
+QFrame#panel { background: %(surface)s; border: 0; border-left: 1px solid %(line)s; }
+QFrame#tools { border: 0; border-bottom: 1px solid %(line)s; }
+QFrame#switch { background: %(sunken)s; border-radius: 8px; }
+QFrame#switch QToolButton { border-radius: 6px; padding: 5px 7px; }
+QFrame#switch QToolButton:checked { background: %(surface)s; }
+QFrame#dock { background: %(rail)s; border-radius: 12px; }
+QFrame#dock QLabel { color: #ffffff; font-weight: 600; }
+QFrame#dock QPushButton { background: transparent; border: 0; color: #ffffff; padding: 8px 10px; }
+QFrame#dock QPushButton:hover, QFrame#dock QPushButton:focus { background: rgba(255, 255, 255, 34); }
 QFrame#details { background: %(surface)s; border: 0; border-left: 1px solid %(line)s; }
 QFrame#card { background: %(surface)s; border: 1px solid %(line)s; border-radius: 12px; }
 QFrame#card[on="true"] { border-color: %(accent)s; background: %(select)s; }
 QFrame#gate { background: %(surface)s; border: 1px solid %(line)s; border-radius: 16px; }
-QFrame#picked { background: %(sunken)s; border-radius: 18px; }
 QFrame#transfers { background: %(raised)s; border: 1px solid %(line)s; border-radius: 12px; }
-QFrame#toast { background: %(text)s; border-radius: 10px; }
-QFrame#toast QLabel { color: %(bg)s; }
-QFrame#toast QPushButton { color: %(bg)s; background: transparent; border: 0; font-weight: 700; text-decoration: underline; padding: 2px 6px; }
+QFrame#toast { background: %(rail)s; border-radius: 10px; }
+QFrame#toast QLabel { color: #ffffff; }
+QFrame#toast QPushButton { color: #ffffff; background: transparent; border: 0; font-weight: 700; text-decoration: underline; padding: 2px 6px; }
 QFrame#editor { background: %(surface)s; border-radius: 8px; }
 QFrame#editor QPlainTextEdit, QFrame#editor QTextBrowser { border: 0; border-radius: 0; padding: 14px 18px; }
 
 QTreeView, QListView, QTreeWidget, QScrollArea { background: transparent; border: 0; outline: 0; }
-QTreeView#files { background: %(surface)s; }
-QTreeView#files::item { height: 45px; border-bottom: 1px solid %(line)s; padding-left: 4px; }
-QTreeView#files::item:hover { background: %(hover)s; }
-QTreeView#files::item:selected { background: %(select)s; color: %(text)s; }
+QTreeView#files::item, QListView::item { background: transparent; border: 0; }
 QTreeWidget#side::item { height: 34px; border: 0; }
 QTreeWidget#side::item:hover { background: %(hover)s; }
 QTreeWidget#side::item:selected { background: %(select)s; color: %(accent_text)s; }

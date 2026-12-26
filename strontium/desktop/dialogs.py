@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import platform
-import time
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QFileDialog,
     QLabel,
     QPlainTextEdit,
     QRadioButton,
@@ -28,10 +25,8 @@ from .widgets import (
     ROLE_TEXT,
     ROLES,
     Dialog,
-    Elided,
     Pane,
     TabbedDialog,
-    ask,
     avatar_label,
     button,
     can,
@@ -214,84 +209,6 @@ def drive_dialog(parent: QWidget, client: CloudClient, drive: dict, changed: Cal
 # ---- profile --------------------------------------------------------------------
 
 
-def profile_dialog(parent: QWidget, client: CloudClient, changed: Callable, first: int = 0) -> None:
-    def account(me):
-        name = text_input(me["display_name"])
-
-        def picture() -> None:
-            file, _ = QFileDialog.getOpenFileName(box, "Choose a picture", "", "Pictures (*.png *.jpg *.jpeg *.webp *.heic)")
-            if file:
-                act(tab_account, lambda: client.send("PUT", "/api/me/avatar", files={"file": Path(file).read_bytes()}), lambda _: changed())
-
-        who = row(avatar_label(me["display_name"], 44))
-        who.addLayout(col(label(me["display_name"], "strong"), label(me["username"], "muted"), gap=2), 1)
-        who.addWidget(button("Change picture", picture))
-        yield who
-        yield field("Name", name)
-        yield row(button("Save name", lambda: act(tab_account, lambda: client.patch("/me", display_name=name.text()), lambda _: changed()), "primary"), "stretch")
-        yield label(f"{size_text(me['used'])} used" + (f" of {size_text(me['quota'])}" if me["quota"] is not None else ""), "muted")
-
-    def security(me):
-        def turn_off(password: str) -> None:
-            act(tab_security, lambda: client.post("/me/2fa/off", password=password))
-
-        def turn_on(password: str) -> None:
-            box.attempt(lambda: client.post("/me/2fa/start", password=password), lambda started: two_factor_setup(box, client, started, tab_security.reload))
-
-        on = me["two_factor"]
-        toggle = (
-            button("Turn off", lambda: ask(box, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True), "danger") if on
-            else button("Turn on", lambda: ask(box, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True), "primary")
-        )  # fmt: skip
-        yield card(row((label("Two-factor login", "strong"), 1), label("On" if on else "Off", "pill-ok" if on else "pill-warn")),
-                   label("Signing in also asks for a code from an authenticator app on your phone.", "muted", wrap=True), row(toggle, "stretch"))  # fmt: skip
-        old, new = text_input(password=True), text_input(password=True)
-        said = label("", "muted")
-
-        def change() -> None:
-            def ok(_) -> None:
-                old.clear()
-                new.clear()
-                said.setText("Password changed.")
-
-            box.attempt(lambda: client.post("/me/password", old=old.text(), new=new.text()), ok)
-
-        yield card(label("Change password", "strong"), field("Current password", old),
-                   field("New password", new, "At least 10 characters. Your other devices are signed out."), row(button("Change password", change), said, "stretch"))  # fmt: skip
-
-    def devices(sessions):
-        yield card(row((label("Connect a phone or another device", "strong"), 1), button("Show code", lambda: pair_dialog(box, client), "primary", "phone")),
-                   label("Scan a code instead of typing your password. It works once.", "muted", wrap=True))  # fmt: skip
-        for s in sessions:
-            where = "Connected at home" if s["trusted"] else "Connected from outside"
-            note = f"{'App password. ' if s['kind'] == 'app' else ''}{where}, last used {when(s['seen_at'])}"
-            line = row(icon_label("sync" if s["kind"] == "app" else "laptop"))
-            line.addLayout(col(label(s["device"] + (" (this one)" if s["current"] else "")), label(note, "muted"), gap=2), 1)
-            if not s["current"]:
-                line.addWidget(button("Remove" if s["kind"] == "app" else "Sign out", lambda i=s["id"]: act(tab_devices, lambda: client.delete(f"/me/sessions/{i}")), "danger"))
-            yield line
-
-    def apps(me):
-        yield label("Apps that support WebDAV can sync files and back up photos from your phone automatically. Make a separate app password for each one.", wrap=True)
-        name = text_input(hint="Photo backup on my phone")
-        yield field("What is it for?", name)
-
-        def show(made: dict) -> None:
-            tab_apps.show_items(label("Enter these in the app. The password is shown only once.", wrap=True), label("Address", "muted"), copy_row(me["link"] + made["path"]),
-                                label("Username", "muted"), copy_row(made["username"]), label("Password", "muted"), copy_row(made["password"]))  # fmt: skip
-
-        yield row(button("Create app password", lambda: box.attempt(lambda: client.post("/me/app-passwords", name=name.text() or "WebDAV app"), show), "primary"), "stretch")
-
-    def get_me():
-        return client.get("/me")
-
-    tab_account, tab_security, tab_apps = Pane(get_me, account), Pane(get_me, security), Pane(get_me, apps)
-    tab_devices = Pane(lambda: client.get("/me/sessions"), devices)
-    tabs = [("Profile", tab_account), ("Security", tab_security), ("Devices", tab_devices), ("Phone and app sync", tab_apps)]
-    box = TabbedDialog(parent, "Your account", tabs, first)
-    box.open()
-
-
 def two_factor_setup(parent: QWidget, client: CloudClient, started: dict, changed: Callable) -> None:
     box = Dialog(parent, "Turn on two-factor login", 460)
     code = text_input()
@@ -365,64 +282,7 @@ def groups_pane(client: CloudClient, me: dict) -> Pane:
     return pane
 
 
-def groups_dialog(parent: QWidget, client: CloudClient, me: dict) -> None:
-    pane = groups_pane(client, me)
-    box = Dialog(parent, "Groups", 520, 440).fill(pane)
-    box.fill(box.error)
-    pane.reload()
-    box.open()
-
-
 # ---- owner ------------------------------------------------------------------------
-
-
-def admin_dialog(parent: QWidget, client: CloudClient, me: dict, changed: Callable, first: int = 0) -> None:
-    def people(users):
-        for u in users:
-            pills = [label("Owner", "pill") if u["role"] == "owner" else None, label("Turned off", "pill-bad") if u["disabled"] else None,
-                     label("Two-factor", "pill-ok") if u["two_factor"] else None]  # fmt: skip
-            used = size_text(u["used"]) + (f" of {size_text(u['quota'])}" if u["quota"] is not None else "")
-            seen = f"Last seen {when(u['seen_at'])}" if u["seen_at"] else "Not signed in"
-            line = row(avatar_label(u["display_name"]))
-            line.addLayout(col(row(label(u["display_name"], "strong"), *pills, "stretch"), label(f"{u['username']}. {used}. {seen}", "muted"), gap=2), 1)
-            line.addWidget(button("Manage", lambda u=u: manage_user(box, client, u, me, tab_people.reload)))
-            yield line
-
-    def invites(rows):
-        for i in rows:
-            spent = i["uses"] >= i["max_uses"] or (i["expires_at"] and i["expires_at"] < time.time())
-            ends = f"Expires {full_date(i['expires_at'])}" if i["expires_at"] else "Never expires"
-            remove = button("Remove", lambda i=i: act(tab_invites, lambda: client.delete(f"/admin/invites/{i['id']}")), "danger")
-            yield card(row((label(i["note"] or "Invite", "strong"), 1), label("Used up or expired", "pill") if spent else None, remove),
-                       None if spent else copy_row(f"{link_base(me)}/#join={i['code']}", "Copy link"),
-                       label(f"Code {i['code']}. Used {i['uses']} of {i['max_uses']}. {ends}.", "muted", wrap=True, select=True))  # fmt: skip
-        note, quota, uses, expires = text_input(hint="For example: Grandma"), text_input(hint="No limit"), text_input("1"), chooser(DAYS, 7)
-
-        def create() -> None:
-            body = {"note": note.text(), "quota": quota_bytes(quota.text()), "max_uses": int(number(uses.text()) or 1), "days": expires.currentData()}
-            act(tab_invites, lambda: client.post("/admin/invites", **body))
-
-        yield card(label("Invite someone", "strong"), field("Note", note), row(field("Storage limit in GB", quota), field("How many people", uses), field("Expires", expires)),
-                   button("Create invite", create, "primary", "plus"))  # fmt: skip
-
-    def general(info):
-        name = text_input(info["cloud_name"])
-        yield field("Name of this cloud", name)
-        yield row(button("Save", lambda: act(tab_general, lambda: client.patch("/admin/settings", name=name.text()), lambda _: changed()), "primary"), "stretch")
-        yield label("Your link", "strong")
-        yield label("Open it in any browser, or enter it in the desktop app on another computer.", "muted", wrap=True)
-        yield copy_row(info["link"])
-        if info["fingerprint"]:
-            yield label("Certificate fingerprint", "strong")
-            yield label("Browsers warn about the certificate at home, because this cloud made it itself. If they show this fingerprint, it's yours.", "muted", wrap=True)
-            yield label(info["fingerprint"], wrap=True, select=True)
-
-    tab_people, tab_invites = Pane(lambda: client.get("/admin/users"), people), Pane(lambda: client.get("/admin/invites"), invites)
-    tab_general = Pane(lambda: client.get("/me"), general)
-    tabs = [("People", tab_people), ("Invites", tab_invites), ("Groups", groups_pane(client, me)), ("Funnel", FunnelPane(client, changed)), ("General", tab_general)]
-    box = TabbedDialog(parent, "Manage this cloud", tabs, first, 700, 640)
-    box.finished.connect(lambda _: changed())
-    box.open()
 
 
 def manage_user(parent: QWidget, client: CloudClient, u: dict, me: dict, changed: Callable) -> None:
@@ -448,7 +308,7 @@ def manage_user(parent: QWidget, client: CloudClient, u: dict, me: dict, changed
 
     def show_password(result: dict) -> None:
         shown = Dialog(box, "Temporary password", 420)
-        shown.fill(label(f"Give this to {u['display_name']}. They can change it under Security.", wrap=True), copy_row(result["temporary_password"]))
+        shown.fill(label(f"Give this to {u['display_name']}. They can change it in Settings, Password and security.", wrap=True), copy_row(result["temporary_password"]))
         shown.open()
 
     limit = row()
@@ -577,82 +437,6 @@ class FunnelPane(Pane):
 
 
 # ---- sync -------------------------------------------------------------------------
-
-
-def sync_dialog(parent: QWidget, window) -> None:
-    """window is the main window, which owns the background threads."""
-    config = window.config
-    box = Dialog(parent, "Sync and photo backup", 560)
-    status, photo_status = label("", "muted", wrap=True), label("", "muted", wrap=True)
-    body = col(gap=14)
-
-    def draw() -> None:
-        clear(body)
-        folder = config["sync_folder"]
-
-        def choose_folder() -> None:
-            path = QFileDialog.getExistingDirectory(box, "Choose the folder to keep in sync", folder or str(Path.home()))
-            if path:
-                config.set(sync_folder=path, sync_on=True)
-                window.start_sync()
-                draw()
-
-        def toggle_sync() -> None:
-            config.set(sync_on=not config["sync_on"])
-            window.start_sync()
-            draw()
-
-        on = config["sync_on"] and bool(folder)
-        parts = [row((label("Sync a folder with My Drive", "strong"), 1), label("On" if on else "Off", "pill-ok" if on else "pill")),
-                 label("Changes on this computer and in the cloud are copied both ways. If a file changed in both places, both versions are kept.", "muted", wrap=True)]  # fmt: skip
-        if folder:
-            parts += [Elided(folder), row(button("Stop" if on else "Start", toggle_sync, "" if on else "primary"), button("Change folder", choose_folder), "stretch")]
-        else:
-            parts.append(row(button("Choose a folder", choose_folder, "primary"), "stretch"))
-        nonlocal status, photo_status
-        status, photo_status = label("", "muted", wrap=True), label("", "muted", wrap=True)
-        parts.append(status)
-        if window.sync_state[0] == "many_deletes":
-            parts.append(row(button("Delete them everywhere", window.confirm_deletes, "danger"), "stretch"))
-        body.addWidget(card(*parts))
-
-        def add_photos() -> None:
-            path = QFileDialog.getExistingDirectory(box, "Choose a folder with photos", str(Path.home() / "Pictures"))
-            if path and path not in config["photo_folders"]:
-                config.set(photo_folders=[*config["photo_folders"], path], photos_on=True)
-                window.start_photos()
-                draw()
-
-        def drop(path: str) -> None:
-            left = [p for p in config["photo_folders"] if p != path]
-            config.set(photo_folders=left, photos_on=bool(left))
-            window.start_photos()
-            draw()
-
-        photos = [label("Photo backup", "strong"), label("New photos and videos are copied to Photos in My Drive, sorted by month. Nothing is deleted from this computer.", "muted", wrap=True)]
-        for path in config["photo_folders"]:
-            photos.append(row((Elided(path), 1), icon_button("close", "Stop backing up this folder", lambda p=path: drop(p))))
-        photos += [photo_status, row(button("Add a folder", add_photos, "" if config["photo_folders"] else "primary"), "stretch")]
-        body.addWidget(card(*photos))
-        update()
-
-    last = [None]
-
-    def update() -> None:
-        code, text, problems = window.sync_state
-        status.setText("\n".join([text, *problems[:8]]) if config["sync_on"] else "")
-        photo_status.setText(window.photo_state[1] if config["photos_on"] else "")
-        for line in (status, photo_status):
-            line.setVisible(bool(line.text()))
-        if last[0] != (code == "many_deletes"):
-            last[0] = code == "many_deletes"
-            draw()
-
-    window.sync_changed.connect(update)
-    box.fill(body, row("stretch", button("Done", box.accept, "primary")))
-    last[0] = window.sync_state[0] == "many_deletes"
-    draw()
-    box.open()
 
 
 def move_dialog(parent: QWidget, client: CloudClient, nodes: list[dict], drives: list[dict], done: Callable[[str, str], None]) -> None:

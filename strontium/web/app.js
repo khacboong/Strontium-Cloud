@@ -1,6 +1,7 @@
 // The browser version of Strontium Cloud.
 import { del, events, fitsInZip, get, patch, post, put, safeName, upload, zipFolder } from "./api.js";
-import { adminDialog, driveDialog, groupsPane, pairDialog, profileDialog, shareDialog } from "./dialogs.js";
+import { driveDialog, pairDialog, shareDialog } from "./dialogs.js";
+import { settingsSections } from "./settings.js";
 import { nodeUrls, openPreview } from "./preview.js";
 import {
   ask, attempt, avatar, button, confirm, dialog, el, field, fullDate, icon, iconButton, menu, size, toast, typeIcon, typeOf, when,
@@ -53,14 +54,14 @@ function signIn(name) {
 }
 function joinPage(invite) {
   const code = input({ value: invite }), name = input({ autocomplete: "name", autocapitalize: "words" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
-  gate("Join this cloud", [field("Invite code", code), field("Your name", name), field("Username", user), field("Password", password, "At least 10 characters"),
+  gate("Join this cloud", [field("Invite code", code), field("Your name", name), field("Username", user, "No spaces. Letters, digits, dots, dashes and underscores work."), field("Password", password, "At least 10 characters"),
     el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => { location.hash = ""; start(); } }, "I already have an account"))],
   async () => { await post("/join", { invite: code.value, display_name: name.value, username: user.value, password: password.value, device: deviceName() }); location.hash = ""; start(); });
 }
 function setupPage() {
   const cloud = input({ value: "Strontium Cloud" }), name = input({ autocomplete: "name" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
   const local = ["localhost", "127.0.0.1"].includes(location.hostname), code = el("input", { required: !local });
-  gate("Set up your cloud", [field("Name of your cloud", cloud), field("Your name", name), field("Username", user), field("Password", password, "At least 10 characters. You are the owner, so choose a strong one."),
+  gate("Set up your server", [field("Name of your server", cloud, "People see this name when they connect."), field("Your name", name), field("Username", user, "No spaces. Letters, digits, dots, dashes and underscores work."), field("Password", password, "At least 10 characters. You are the owner, so choose a strong one."),
     !local && field("Setup code", code, "Shown in the server window on the home computer."), submitButton("Create owner account")].filter(Boolean),
   async () => { await post("/setup", { cloud_name: cloud.value, display_name: name.value, username: user.value, password: password.value, setup_code: code.value, device: deviceName() }); start(); });
 }
@@ -97,18 +98,16 @@ setInterval(async () => {
 
 // ---- frame -------------------------------------------------------------------
 
+const RAIL = [["folder", "folder", "Files"], ["recent", "clock", "Recent"], ["starred", "star", "Starred", "wide-only"], ["shared", "people", "Shared"], ["photos", "photo", "Photos"], ["trash", "trash", "Trash", "wide-only"]];
+
 function frame() {
-  const search = el("input", { type: "search", placeholder: "Search in Strontium Cloud", "aria-label": "Search" });
+  const search = el("input", { type: "search", placeholder: "Search", "aria-label": "Search" });
   let timer;
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { if (search.value.trim()) location.hash = `#/search/${encodeURIComponent(search.value.trim())}`; }, 300); });
-  ui = { search, side: el("nav", { class: "side", "aria-label": "Folders" }), files: el("section", { class: "files" }), details: el("aside", { class: "details" }), me: el("span") };
+  ui = { search, rail: el("nav", { class: "rail", "aria-label": "Pages" }), side: el("nav", { class: "side", "aria-label": "Folders" }), files: el("section", { class: "files" }), details: el("aside", { class: "details" }) };
   ui.main = el("main", { class: "main" }, ui.files);
-  document.body.replaceChildren(el("div", { class: "app" },
-    el("header", { class: "top" }, iconButton("menu", "Menu", () => ui.side.classList.toggle("open"), "only-small"),
-      el("div", { class: "brand" }, el("img", { src: "/web/logo.svg", alt: "" }), el("span", { class: "cut" }, me.cloud_name)),
-      el("div", { class: "search" }, icon("search"), search), el("span", { class: "grow" }), ui.me),
-    ui.side, el("div", { class: "shade", onclick: () => ui.side.classList.remove("open") }), ui.main));
-  drawMe();
+  document.body.replaceChildren(el("div", { class: "app" }, ui.rail, ui.side, el("div", { class: "shade", onclick: () => ui.side.classList.remove("open") }), ui.main));
+  drawRail();
   const over = (e) => e.dataTransfer?.types.includes("Files") && folder && can(folder, "editor");
   let zone = null, inside = 0;
   const hide = () => { zone?.remove(); zone = null; inside = 0; };
@@ -117,30 +116,37 @@ function frame() {
   ui.main.addEventListener("dragover", (e) => { if (over(e)) e.preventDefault(); });
   ui.main.addEventListener("drop", (e) => { if (over(e)) { e.preventDefault(); hide(); dropUpload(e.dataTransfer, folder.id); } });
 }
-function drawMe() {
-  const face = avatar(me, "button", { onclick: (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    menu(r.right - 220, r.bottom + 8, [
-      ["share", "Your account", () => profileDialog(me, reloadMe)], ["lock", "Security", () => profileDialog(me, reloadMe, 1)], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))],
-      me.role === "owner" ? ["gear", "Manage this cloud", () => adminDialog(me, reloadMe)] : ["people", "Groups", () => groupsDialog()],
-      me.role === "owner" && ["globe", "Funnel", () => adminDialog(me, reloadMe, 3)], "-", ["logout", "Sign out", async () => { await attempt(() => post("/logout")); me = null; location.hash = ""; start(); }],
-    ]);
-  }, "aria-label": "Your account" });
-  ui.me.replaceChildren(face);
+function drawRail() {
+  const entry = (id, iconName, label, extra = "") => el("button", { type: "button", class: `${extra} ${view.page === id || (id === "folder" && view.page === "search") ? "on" : ""}`, "aria-current": view.page === id && "page", onclick: () => { location.hash = id === "folder" ? "" : `#/${id}`; } }, icon(iconName), label);
+  const rows = RAIL.map((r) => entry(...r)), bin = rows.at(-1);
+  bin.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("strontium/nodes")) { e.preventDefault(); bin.classList.add("drop"); } });
+  bin.addEventListener("dragleave", () => bin.classList.remove("drop"));
+  bin.addEventListener("drop", (e) => { bin.classList.remove("drop"); trash(JSON.parse(e.dataTransfer.getData("strontium/nodes"))); });
+  ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings", "gear", "Settings"),
+    avatar(me, "button", { type: "button", "aria-label": "Your account", onclick: (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      menu(r.right + 8, r.bottom, [["user", "Profile", () => { location.hash = "#/settings/profile"; }], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))], "-", ["logout", "Sign out", signOut]]);
+    } }));
 }
-function groupsDialog() {
-  const box = el("div", { class: "col" }), draw = async () => { box.replaceChildren(...(await groupsPane(me)(draw)).flat(3).filter(Boolean)); };
-  attempt(draw);
-  dialog("Groups", box);
-}
-async function reloadMe() { me = await get("/me"); drawMe(); drawSide(); }
+async function signOut() { await attempt(() => post("/logout")); me = null; location.hash = ""; start(); }
+async function reloadMe() { me = await get("/me"); drawRail(); drawSide(); }
 async function loadDrives() { drives = await get("/drives"); }
 
 // ---- side: tree and pages --------------------------------------------------------
 
 function drawSide() {
-  const scroll = ui.side.scrollTop;
-  const rows = [el("button", { class: "btn new", onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); newMenu(r.left, r.bottom + 6); } }, icon("plus"), "New")];
+  const scroll = ui.side.querySelector(".tree")?.scrollTop || 0, name = el("h2", { class: "cut" }, me.cloud_name);
+  if (view.page === "settings") {
+    const parts = [];
+    for (const [i, s] of sections().entries()) {
+      if (s.group !== sections()[i - 1]?.group) parts.push(el("h3", {}, s.group));
+      parts.push(el("button", { class: `nav page ${s.id === view.id ? "on" : ""}`, type: "button", onclick: () => { location.hash = `#/settings/${s.id}`; ui.side.classList.remove("open"); } }, icon(s.icon), s.label));
+    }
+    parts.push(el("div", { class: "only-small" }, el("button", { class: "nav page", type: "button", onclick: signOut }, icon("logout"), "Sign out")));
+    ui.side.replaceChildren(name, el("div", { class: "tree" }, parts));
+    return;
+  }
+  const rows = [];
   const branch = (node, depth, iconName) => {
     const isOpen = open.has(node.id), on = view.page === "folder" && folder?.id === node.id;
     const row = el("div", { class: `nav ${on ? "on" : ""}`, tabindex: 0, role: "treeitem", "aria-expanded": isOpen, onclick: () => go(node.id), oncontextmenu: (e) => node.parent_id && itemMenu(e, node),
@@ -156,22 +162,13 @@ function drawSide() {
   const roots = drives.map((d) => ({ id: d.root_id, name: d.name, kind: "folder", role: d.role, drive: d }));
   roots.filter((r) => r.drive.kind === "personal").forEach((r) => branch(r, 0, "drive"));
   roots.filter((r) => r.drive.kind === "shared").forEach((r) => branch(r, 0, "shared-drive"));
-  rows.push(el("div", { class: "gap" }));
-  for (const [id, [iconName, label]] of Object.entries(PAGES)) {
-    const row = el("button", { class: `nav ${view.page === id ? "on" : ""}`, onclick: () => { location.hash = `#/${id}`; } }, el("span", { class: "twist" }), icon(iconName), label);
-    if (id === "trash") {
-      row.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("strontium/nodes")) { e.preventDefault(); row.classList.add("drop"); } });
-      row.addEventListener("dragleave", () => row.classList.remove("drop"));
-      row.addEventListener("drop", (e) => { row.classList.remove("drop"); trash(JSON.parse(e.dataTransfer.getData("strontium/nodes"))); });
-    }
-    rows.push(row);
-  }
+  for (const [id, iconName, label, small] of RAIL) if (small) rows.push(el("button", { class: `nav page only-small ${view.page === id ? "on" : ""}`, type: "button", onclick: () => { location.hash = `#/${id}`; ui.side.classList.remove("open"); } }, icon(iconName), label));
   const share = me.quota ? Math.min(100, (100 * me.used) / me.quota) : 0, fill = el("i", { class: share > 95 ? "full" : "" });
   fill.style.width = `${share}%`;
-  rows.push(el("div", { class: "storage" }, me.quota !== null && el("div", { class: "meter" }, fill), el("span", { class: "muted small" }, me.quota === null ? `${size(me.used)} used` : `${size(me.used)} of ${size(me.quota)} used`)));
-  ui.side.replaceChildren(...rows);
-  ui.side.scrollTop = scroll;
+  ui.side.replaceChildren(name, el("div", { class: "tree", role: "tree" }, rows), el("div", { class: "storage" }, me.quota !== null && el("div", { class: "meter" }, fill), el("span", { class: "muted small" }, me.quota === null ? `${size(me.used)} used` : `${size(me.used)} of ${size(me.quota)} used`)));
+  ui.side.querySelector(".tree").scrollTop = scroll;
 }
+const sections = () => settingsSections(me, reloadMe);
 async function twist(id) {
   if (open.has(id)) open.delete(id); else { open.add(id); await loadBranch(id); }
   drawSide();
@@ -180,7 +177,7 @@ const loadBranch = async (id) => branches.set(id, (await get(`/nodes/${id}/child
 const go = (id) => { location.hash = `#/folder/${id}`; ui.side.classList.remove("open"); };
 
 function newMenu(x, y) {
-  const target = folder && can(folder, "editor") ? folder : { id: me.root_id, name: "My Drive" };
+  const target = folder && can(folder, "editor") ? folder : { id: me.root_id, name: "My files" };
   menu(x, y, [
     ["folder-plus", "New folder", async () => { const name = await ask("New folder", "Name", "Untitled folder", "Create"); if (name) await change(() => post("/folders", { parent_id: target.id, name })); }],
     ["doc", "New text document", async () => {
@@ -206,15 +203,29 @@ async function route() {
   const [, page, id] = /^#\/(\w+)\/?(.*)$/.exec(location.hash) || [];
   const key = /^#key=(.+)$/.exec(location.hash);
   if (key) { location.hash = ""; redeem(decodeURIComponent(key[1])); return; }
+  if (page === "settings") {
+    view = { page, id: sections().some((s) => s.id === id) ? id : "profile" };
+    picked.clear();
+    folder = null;
+    nodes = [];
+    drawRail();
+    drawSide();
+    drawSettings();
+    return;
+  }
   view = PAGES[page] ? { page } : page === "search" ? { page, query: decodeURIComponent(id) } : { page: "folder", id: id || me.root_id };
-  if (page !== "search" && ui.search !== document.activeElement) ui.search.value = "";
+  if (page !== "search") ui.search.value = "";
   picked.clear();
   anchor = null;
   if (view.page === "recent" || view.page === "trash") sort = { key: "", down: false }; else if (!sort.key) sort = { key: "name", down: false };
-  ui.files.replaceChildren(el("div", { class: "bar" }));
+  const typing = document.activeElement === ui.search;
+  drawRail();
+  ui.files.replaceChildren(head(), el("div", { class: "scroll" }));
+  if (typing) ui.search.focus();
   await refresh();
 }
 async function refresh(quiet = false) {
+  if (view.page === "settings") return;
   const wanted = view;
   try {
     let list, here = null;
@@ -226,6 +237,7 @@ async function refresh(quiet = false) {
     if (folder && !quiet) for (const p of folder.path.slice(0, -1)) open.add(p.id);
     await Promise.all([loadDrives(), ...[...open].map(loadBranch), get("/me").then((m) => { me = m; })]);
     picked = new Set([...picked].filter((id) => nodes.some((n) => n.id === id)));
+    drawRail();
     drawSide();
     drawFiles();
     drawDetails();
@@ -233,7 +245,7 @@ async function refresh(quiet = false) {
     if (e.code === "signed_out") return;
     if (quiet) return;
     if (e.code === "not_found" && view.id !== me.root_id) { toast(e.message); location.hash = ""; return; }
-    ui.files.replaceChildren(el("div", { class: "empty" }, icon("drive"), el("p", {}, e.message), button("Try again", () => refresh())));
+    ui.files.replaceChildren(head(), el("div", { class: "empty" }, icon("drive"), el("p", {}, e.message), button("Try again", () => refresh())));
   }
 }
 /** Runs a change, shows errors, and brings the page up to date. */
@@ -251,40 +263,55 @@ const sorted = () => {
 };
 const selection = () => nodes.filter((n) => picked.has(n.id));
 
-function drawFiles() {
-  const list = sorted(), old = ui.files.querySelector(".scroll"), top = old?.scrollTop || 0;
-  let title;
-  if (folder) {
-    title = folder.path.flatMap((p, i) => {
-      const crumb = el("button", { class: "crumb cut", onclick: () => go(p.id) }, p.name);
-      dropTarget(crumb, { ...p, kind: "folder", role: folder.role });
-      return [i > 0 && icon("chevron"), crumb];
-    });
-    const drive = drives.find((d) => d.root_id === folder.id && d.kind === "shared");
-    if (drive) title.push(iconButton("people", "Members", () => driveDialog(drive, me, () => refresh(true))));
-  } else title = el("h1", { class: "crumb cut" }, view.page === "search" ? `Results for “${view.query}”` : PAGES[view.page][1]);
-  const gridNow = asGrid || view.page === "photos";
-  ui.picked = el("div", { class: "picked" });
-  const bar = el("div", { class: "bar" }, el("div", { class: "crumbs" }, title), ui.picked,
+/** The path, the name of what is open, the search and the Add button. */
+function head() {
+  const name = (text) => el("h1", { class: "cut" }, text), above = folder?.path.slice(0, -1) || [];
+  const drive = folder && drives.find((d) => d.root_id === folder.id && d.kind === "shared");
+  return el("header", { class: "top" }, iconButton("menu", "Folders", () => ui.side.classList.toggle("open"), "only-small"),
+    el("div", { class: "where" },
+      above.length > 0 && el("div", { class: "crumbs" }, above.map((p, i) => {
+        const crumb = el("button", { class: "crumb cut", type: "button", onclick: () => go(p.id) }, p.name);
+        dropTarget(crumb, { ...p, kind: "folder", role: folder.role });
+        return [i > 0 && icon("chevron"), crumb];
+      })),
+      el("div", { class: "title" }, name(view.page === "folder" ? folder?.name || "" : view.page === "search" ? `Results for “${view.query}”` : PAGES[view.page][1]),
+        drive && iconButton("people", "Members", () => driveDialog(drive, me, () => refresh(true))))),
+    el("div", { class: "search" }, icon("search"), ui.search),
+    button("Add", (e) => { const r = e.currentTarget.getBoundingClientRect(); newMenu(r.right - 220, r.bottom + 6); }, "primary", "plus"));
+}
+const SORTS = [["name", "Name"], ["modified", "Last changed"], ["size", "Size"], ["by", "Changed by"]];
+function tools() {
+  const canSort = !["recent", "trash", "photos"].includes(view.page), way = (key, down) => () => { sort = { key, down }; drawFiles(); };
+  const look = (grid, iconName, label) => el("button", { type: "button", class: asGrid === grid ? "on" : "", title: label, "aria-label": label, "aria-pressed": asGrid === grid, onclick: () => { asGrid = grid; remember("view", grid ? "grid" : "list"); drawFiles(); } }, icon(iconName));
+  return el("div", { class: "tools" }, el("span", { class: "muted grow num" }, nodes.length === 1 ? "1 item" : `${nodes.length} items`),
     view.page === "trash" && nodes.length > 0 && button("Empty trash", async () => {
-      if (await confirm("Empty the trash?", "Everything in the trash of My Drive is deleted for good. This can't be undone.", "Delete for good")) await change(() => post("/trash/empty"), "Trash emptied");
+      if (await confirm("Empty the trash?", "Everything in the trash of My files is deleted for good. This can't be undone.", "Delete for good")) await change(() => post("/trash/empty"), "Trash emptied");
     }, "danger"),
     view.page === "photos" && button("Back up photos", backupPhotos, "", "upload"),
     view.page === "shared" && button("Enter a key", () => redeem(), "", "key"),
-    view.page !== "photos" && iconButton(asGrid ? "list" : "grid", asGrid ? "Show as list" : "Show as grid", () => { asGrid = !asGrid; remember("view", asGrid ? "grid" : "list"); drawFiles(); }),
+    canSort && nodes.length > 1 && button(SORTS.find(([k]) => k === sort.key)?.[1] || "Sort", (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      menu(r.left, r.bottom + 6, [...SORTS.map(([key, label]) => [key === sort.key ? "check" : "", label, way(key, key === "modified" || key === "size")]), "-", ["sort", "Reverse the order", way(sort.key, !sort.down)]]);
+    }, "", "sort"),
+    view.page !== "photos" && el("div", { class: "switch" }, look(false, "list", "List"), look(true, "grid", "Cards")),
     iconButton("info", "Details", () => { showDetails = !showDetails; drawFiles(); drawDetails(); }, showDetails ? "on" : ""));
+}
+
+function drawFiles() {
+  const list = sorted(), old = ui.files.querySelector(".scroll"), top = old?.scrollTop || 0, typing = document.activeElement === ui.search;
+  const gridNow = asGrid || view.page === "photos";
   const scroll = el("div", { class: `scroll ${gridNow ? "grid" : ""} ${view.page === "photos" ? "photos" : ""}`, tabindex: -1, onclick: (e) => { if (e.target === scroll) { picked.clear(); mark(); } },
     oncontextmenu: (e) => { if (e.target === scroll && folder && can(folder, "editor")) { e.preventDefault(); newMenu(e.clientX, e.clientY); } } });
   if (!list.length) scroll.append(emptyNote());
-  else if (!gridNow) {
-    const head = (key, label) => el("button", { type: "button", onclick: () => { sort = { key, down: sort.key === key ? !sort.down : key !== "name" }; drawFiles(); } }, label, sort.key === key && icon(sort.down ? "down" : "chevron"));
-    scroll.append(el("div", { class: "head" }, head("name", "Name"), head("by", view.page === "shared" ? "Shared by" : "Changed by"), head("modified", "Changed"), head("size", "Size"), el("span")), ...list.map((n) => fileItem(n)));
-  } else if (view.page === "photos") scroll.append(...photoGroups(list));
+  else if (!gridNow) scroll.append(...list.map((n) => fileItem(n)));
+  else if (view.page === "photos") scroll.append(...photoGroups(list));
   else {
     const part = (label, items) => (items.length ? [el("h3", {}, label), el("div", { class: "cards" }, items.map((n) => fileItem(n, true)))] : []);
     scroll.append(...part("Folders", list.filter((n) => n.kind === "folder")), ...part("Files", list.filter((n) => n.kind === "file")));
   }
-  ui.files.replaceChildren(bar, scroll);
+  ui.dock = el("div", { class: "dock", role: "toolbar", "aria-label": "Selected files", hidden: true });
+  ui.files.replaceChildren(head(), tools(), scroll, ui.dock);
+  if (typing) ui.search.focus();
   scroll.scrollTop = top;
   mark();
 }
@@ -298,7 +325,7 @@ function photoGroups(list) {
 }
 function emptyNote() {
   const text = {
-    folder: ["folder", "This folder is empty", folder && can(folder, "editor") ? "Drop files here, or use New to add something." : ""], shared: ["people", "Nothing is shared with you yet", "When someone shares a file or gives you a key, it shows up here."],
+    folder: ["folder", "This folder is empty", folder && can(folder, "editor") ? "Drop files here, or press Add." : ""], shared: ["people", "Nothing is shared with you yet", "When someone shares a file or gives you a key, it shows up here."],
     recent: ["clock", "No recent files", ""], starred: ["star", "Nothing starred", "Star the files and folders you use most."], photos: ["photo", "No photos yet", "Back up photos from this device, or let your phone do it on its own with an app password."],
     trash: ["trash", "The trash is empty", "Deleted items stay here for 30 days."], search: ["search", "Nothing found", "Search looks at names and at the words inside text and Office files."],
   }[view.page];
@@ -306,18 +333,19 @@ function emptyNote() {
 }
 function fileItem(n, card = false) {
   const more = iconButton("more", `Actions for ${n.name}`, (e) => { e.stopPropagation(); pick(n, {}); itemMenu(e, n); });
-  const name = el("div", { class: "name" }, typeIcon(n), el("span", { class: "cut grow" }, n.name), n.shared && n.kind === "file" && icon("people", "mark"), n.starred && icon("star-on", "mark"), card && more);
+  const type = typeOf(n), picture = type === "photo" && el("img", { src: nodeUrls(n).thumb, alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(typeIcon(n)) });
+  const tile = el("span", { class: `tile t-${type}` }, picture || typeIcon(n));
+  const date = when(view.page === "trash" ? n.trashed_at : n.modified_at), by = n.shared_by ? `Shared by ${n.shared_by}` : n.modified_by;
+  const text = el("div", { class: "grow" }, el("b", { class: "cut" }, n.name), el("div", { class: "muted small cut", title: fullDate(n.modified_at) }, [view.page === "trash" ? `Deleted ${date}` : date, by].filter(Boolean).join(", ")));
+  const marks = [n.shared && n.kind === "file" && icon("people", "mark"), n.starred && icon("star-on", "mark")];
   const props = {
     class: "item", tabindex: 0, data: { id: n.id }, "aria-label": n.name, onclick: (e) => { e.stopPropagation(); matchMedia("(pointer: coarse)").matches && !picked.size ? openNode(n) : pick(n, e); },
     ondblclick: () => openNode(n), oncontextmenu: (e) => { if (!picked.has(n.id)) pick(n, {}); itemMenu(e, n); },
   };
   let item;
-  if (card) {
-    const cover = el("div", { class: "thumb" }, typeOf(n) === "photo" ? el("img", { src: nodeUrls(n).thumb, alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(typeIcon(n)) }) : typeIcon(n));
-    item = el("div", props, name, (n.kind === "file" || view.page === "photos") && cover);
-  } else {
-    item = el("div", props, name, el("span", { class: "muted cut wide-only" }, n.shared_by || n.modified_by), el("span", { class: "muted wide-only", title: fullDate(n.modified_at) }, when(view.page === "trash" ? n.trashed_at : n.modified_at)), el("span", { class: "muted num wide-only" }, n.kind === "file" ? size(n.size) : ""), more);
-  }
+  if (!card) item = el("div", props, el("div", { class: "name" }, tile, text, marks), el("span", { class: "muted num wide-only" }, n.kind === "file" ? size(n.size) : ""), more);
+  else if (n.kind === "folder") item = el("div", { ...props, class: "item flat" }, el("div", { class: "name" }, tile, text, marks, more));
+  else item = el("div", props, el("div", { class: `thumb t-${type}` }, picture || typeIcon(n)), el("div", { class: "name" }, text, marks, more));
   if (view.page !== "trash") { dragSource(item, n); if (n.kind === "folder") dropTarget(item, n); }
   return item;
 }
@@ -332,11 +360,24 @@ function pick(n, e) {
 function mark() {
   for (const item of ui.files.querySelectorAll(".item")) item.classList.toggle("on", picked.has(item.dataset.id));
   const some = selection();
-  // Sits in the bar, so selecting something never moves the list under the pointer.
-  ui.picked.hidden = !some.length;
-  ui.picked.replaceChildren(...(some.length ? [iconButton("close", "Clear selection", () => { picked.clear(); mark(); }), el("span", { class: "num wide-only" }, `${some.length} selected`),
-    ...actionsFor(some).filter((a) => a !== "-" && a && ["Share", "Download", "Move", "Move to trash", "Restore", "Delete for good"].includes(a[1])).map(([i, l, run]) => iconButton(i, l, run))] : []));
+  if (!ui.dock) return;
+  ui.dock.hidden = !some.length;
+  if (some.length) ui.dock.replaceChildren(el("span", { class: "num" }, `${some.length} selected`),
+    ...actionsFor(some).filter((a) => a && ["Share", "Download", "Move", "Move to trash", "Restore", "Delete for good"].includes(a[1])).map(([i, l, run]) => el("button", { type: "button", onclick: run, title: l, "aria-label": l }, icon(i), el("span", {}, l === "Move to trash" ? "Trash" : l))),
+    el("button", { type: "button", title: "Clear selection", "aria-label": "Clear selection", onclick: () => { picked.clear(); mark(); } }, icon("close")));
   drawDetails();
+}
+
+async function drawSettings() {
+  const here = view, section = sections().find((s) => s.id === view.id), body = el("div", { class: "col" }, el("p", { class: "muted" }, "Loading…"));
+  ui.dock = null;
+  drawDetails();
+  ui.files.replaceChildren(el("div", { class: "settings" }, el("div", {}, el("div", { class: "row" }, iconButton("menu", "All settings", () => ui.side.classList.toggle("open"), "only-small"), el("h1", {}, section.label)), body)));
+  const draw = async () => {
+    const content = await attempt(() => section.draw(draw));
+    if (view === here && content) body.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+  };
+  await draw();
 }
 
 // ---- actions ---------------------------------------------------------------------
@@ -446,7 +487,7 @@ addEventListener("keydown", (e) => {
 
 let detailTab = "Details";
 function drawDetails() {
-  if (!showDetails) { ui.details.remove(); return; }
+  if (!showDetails || view.page === "settings") { ui.details.remove(); return; }
   if (!ui.details.isConnected) ui.main.append(ui.details);
   const n = selection()[0] || folder;
   const key = n ? `${n.id} ${n.version} ${n.modified_at} ${n.name} ${detailTab} ${revision}` : "";

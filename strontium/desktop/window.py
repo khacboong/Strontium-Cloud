@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QProgressBar,
+    QPushButton,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )  # fmt: skip
@@ -31,10 +33,12 @@ from .details import Details
 from .files import NODE, FileModel, GridView, ListView
 from .mediaproxy import MediaProxy
 from .preview import Preview
-from .side import PAGES, Side
+from .settings import SettingsPage
+from .side import PAGES, RailButton, Side
 from .tasks import message_of, run
 from .transfers import Transfers
 from .widgets import (
+    Elided,
     ask,
     avatar,
     button,
@@ -45,12 +49,14 @@ from .widgets import (
     icon_button,
     label,
     row,
+    scrolling,
     size_text,
     text_input,
 )
 
+SORTS = ["Name", "Changed by", "Last changed", "Size"]  # the columns of FileModel
 EMPTY = {
-    "folder": ("folder", "This folder is empty", "Drop files here, or use New to add something."),
+    "folder": ("folder", "This folder is empty", "Drop files here, or press Add to add something."),
     "shared": ("people", "Nothing is shared with you yet", "When someone shares a file or gives you a key, it shows up here."),
     "recent": ("clock", "No recent files", ""),
     "starred": ("star", "Nothing starred", "Star the files and folders you use most."),
@@ -68,14 +74,14 @@ def drop_menu(parent: QWidget, items: list, at: QPoint) -> None:
         if item == "-":
             menu.addSeparator()
         elif item:
-            action = menu.addAction(theme.icon(item[0], "muted"), item[1])
+            action = menu.addAction(theme.icon(item[0], "muted") if item[0] else QIcon(), item[1])
             action.triggered.connect(lambda _=False, do=item[2]: do())
     menu.popup(at)
 
 
 class Window(QMainWindow):
     signed_out = Signal()
-    theme_chosen = Signal(str)
+    look_chosen = Signal(str, str)  # light or dark, and the color
     change_wanted = Signal()  # another server
     quit_wanted = Signal()
     sync_changed = Signal()
@@ -118,75 +124,134 @@ class Window(QMainWindow):
     # ---- layout --------------------------------------------------------------
 
     def _build(self) -> None:
+        self.rail = QFrame()
+        self.rail.setObjectName("rail")
+        rail = QVBoxLayout(self.rail)
+        rail.setContentsMargins(8, 12, 8, 12)
+        rail.setSpacing(4)
         logo = QLabel()
-        logo.setPixmap(theme.app_icon().pixmap(30, 30))
-        self.name = label(self.me["cloud_name"], "heading")
-        self.search = text_input(hint="Search in Strontium Cloud")
-        self.search.setObjectName("search")
-        self.search.setAccessibleName("Search")
-        self.search.setClearButtonEnabled(True)
-        self.search.addAction(theme.icon("search", "muted"), self.search.ActionPosition.LeadingPosition)
-        self.search.setMaximumWidth(720)
-        self.search_timer = QTimer(self, singleShot=True, interval=300)
-        self.search_timer.timeout.connect(self._search)
-        self.search.textEdited.connect(lambda _: self.search_timer.start())
-        self.search.returnPressed.connect(self._search)
-        self.sync_button = icon_button("sync", "Sync and photo backup", lambda: dialogs.sync_dialog(self, self))
-        self.face = icon_button("info", "Your account", self._account_menu)
-        self.face.setIconSize(self.face.iconSize() * 1.6)
-        brand = QWidget()
-        brand.setFixedWidth(238)
-        brand_row = QHBoxLayout(brand)
-        brand_row.setContentsMargins(18, 0, 0, 0)
-        brand_row.addWidget(logo)
-        brand_row.addWidget(self.name, 1)
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 10, 14, 10)
-        top.addWidget(brand)
-        top.addWidget(self.search, 1)
-        top.addStretch(0)
-        top.addWidget(self.sync_button)
-        top.addWidget(self.face)
+        logo.setPixmap(theme.app_icon().pixmap(38, 38))
+        rail.addWidget(logo, 0, Qt.AlignmentFlag.AlignHCenter)
+        rail.addSpacing(10)
+        self.pages = {"folder": RailButton("folder", "Files", "Files", lambda: self.go(self.me["root_id"]))}
+        for name, (icon, text, tip) in PAGES.items():
+            self.pages[name] = RailButton(icon, text, tip, lambda name=name: self.go(name))
+        self.pages["trash"].setAcceptDrops(True)
+        self.pages["trash"].dropped.connect(self.trash)
+        self.pages["settings"] = RailButton("gear", "Settings", "Settings", self.open_settings)
+        for name, entry in self.pages.items():
+            if name == "settings":
+                rail.addStretch(1)
+                self.sync_button = RailButton("sync", "Sync", "Sync and photo backup", lambda: self.open_settings("sync"))
+                self.sync_button.setCheckable(False)
+                rail.addWidget(self.sync_button, 0, Qt.AlignmentFlag.AlignHCenter)
+            rail.addWidget(entry, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.face = QToolButton()
+        self.face.setToolTip("Your account")
+        self.face.setAccessibleName("Your account")
+        self.face.setIconSize(QSize(36, 36))
+        self.face.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.face.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.face.clicked.connect(self._account_menu)
+        rail.addWidget(self.face, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.new = button("New", self._new_menu, "new", "plus")
+        self.name = Elided(self.me["cloud_name"], "heading")
+        self.name.setContentsMargins(8, 0, 0, 6)
         self.side = Side()
         self.side.opened.add(self.me["root_id"])
         self.side.folder_chosen.connect(self.go)
-        self.side.page_chosen.connect(self.go)
         self.side.branch_opened.connect(lambda _: self.refresh())
         self.side.dropped.connect(self.dropped)
-        self.side.trashed.connect(self.trash)
         self.side.menu_wanted.connect(lambda n, at: drop_menu(self, self._actions([n]), at))
         self.meter = QProgressBar()
         self.meter.setTextVisible(False)
         self.used = label("", "muted")
-        left = QVBoxLayout()
-        left.setContentsMargins(12, 2, 8, 16)
-        left.setSpacing(12)
-        left.addLayout(row(self.new, "stretch"))
-        left.addWidget(self.side, 1)
-        left.addWidget(self.meter)
-        left.addWidget(self.used)
+        folders = QWidget()
+        folders_column = QVBoxLayout(folders)
+        folders_column.setContentsMargins(0, 0, 0, 0)
+        folders_column.setSpacing(10)
+        folders_column.addWidget(self.side, 1)
+        folders_column.addWidget(self.meter)
+        folders_column.addWidget(self.used)
+        self.settings = SettingsPage(self)
+        self.section_buttons: dict[str, QPushButton] = {}
+        sections = QWidget()
+        sections_column = QVBoxLayout(sections)
+        sections_column.setContentsMargins(0, 0, 0, 0)
+        sections_column.setSpacing(1)
+        group = ""
+        for part, name, icon, text in self.settings.sections:
+            if part != group:
+                title = label(part, "muted")
+                title.setContentsMargins(8, 12 if group else 0, 0, 4)
+                sections_column.addWidget(title)
+                group = part
+            pick = self.section_buttons[name] = button(text, lambda name=name: self.open_settings(name), "page", icon)
+            pick.setCheckable(True)
+            sections_column.addWidget(pick)
+        sections_column.addStretch(1)
+        self.left = QStackedWidget()
+        self.left.addWidget(folders)
+        self.left.addWidget(scrolling(sections))
         left_box = QWidget()
-        left_box.setFixedWidth(238)
-        left_box.setLayout(left)
+        left_box.setFixedWidth(246)
+        left = QVBoxLayout(left_box)
+        left.setContentsMargins(12, 20, 10, 16)
+        left.setSpacing(10)
+        left.addWidget(self.name)
+        left.addWidget(self.left, 1)
 
         self.crumbs = row(gap=0)
-        self.picked = QFrame()
-        self.picked.setObjectName("picked")
-        self.picked_row = QHBoxLayout(self.picked)
-        self.picked_row.setContentsMargins(4, 0, 4, 0)
-        self.picked_row.setSpacing(0)
+        self.title = Elided("", "title")
+        self.members = icon_button("people", "Members", self._members)
+        self.search = text_input(hint="Search")
+        self.search.setObjectName("search")
+        self.search.setAccessibleName("Search")
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(theme.icon("search", "muted"), self.search.ActionPosition.LeadingPosition)
+        self.search.setFixedWidth(230)
+        self.search_timer = QTimer(self, singleShot=True, interval=300)
+        self.search_timer.timeout.connect(self._search)
+        self.search.textEdited.connect(lambda _: self.search_timer.start())
+        self.search.returnPressed.connect(self._search)
+        self.new = button("Add", self._new_menu, "primary", "plus")
+        where = QVBoxLayout()
+        where.setSpacing(0)
+        where.addStretch(1)
+        where.addLayout(self.crumbs)
+        where.addLayout(row((self.title, 1), self.members))
+        self.top = QWidget()
+        self.top.setFixedHeight(78)
+        top = QHBoxLayout(self.top)
+        top.setContentsMargins(26, 12, 22, 6)
+        top.setSpacing(10)
+        top.addLayout(where, 1)
+        top.addWidget(self.search, 0, Qt.AlignmentFlag.AlignBottom)
+        top.addWidget(self.new, 0, Qt.AlignmentFlag.AlignBottom)
+
+        self.count = label("", "muted")
         self.extra = row(gap=6)
-        self.flip = icon_button("grid", "Show as grid", self._flip)
+        self.sorter = button("Name", self._sort_menu, "tool", "sort")
+        self.as_list = icon_button("list", "List", lambda: self._look(False), checkable=True)
+        self.as_grid = icon_button("grid", "Cards", lambda: self._look(True), checkable=True)
+        self.switch = QFrame()
+        self.switch.setObjectName("switch")
+        switch = QHBoxLayout(self.switch)
+        switch.setContentsMargins(2, 2, 2, 2)
+        switch.setSpacing(0)
+        switch.addWidget(self.as_list)
+        switch.addWidget(self.as_grid)
         self.info = icon_button("info", "Details", self.toggle_details, checkable=True)
-        bar = QHBoxLayout()
-        bar.setContentsMargins(10, 8, 10, 6)
-        bar.addLayout(self.crumbs, 1)
-        bar.addWidget(self.picked)
-        bar.addLayout(self.extra)
-        bar.addWidget(self.flip)
-        bar.addWidget(self.info)
+        self.tools = QFrame()
+        self.tools.setObjectName("tools")
+        self.tools.setFixedHeight(48)
+        tools = QHBoxLayout(self.tools)
+        tools.setContentsMargins(26, 2, 22, 8)
+        tools.addWidget(self.count, 1)
+        tools.addLayout(self.extra)
+        tools.addWidget(self.sorter)
+        tools.addWidget(self.switch)
+        tools.addWidget(self.info)
 
         self.model = FileModel(self.client)
         self.list, self.grid = ListView(self.model), GridView(self.model)
@@ -201,32 +266,46 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         for view in (self.list, self.grid, self.note):
             self.stack.addWidget(view)
-        files = QVBoxLayout()
+        self.list.setFocus()
+        self.grid.setViewportMargins(14, 8, 14, 0)
+        self.files = QWidget()
+        files = QVBoxLayout(self.files)
         files.setContentsMargins(0, 0, 0, 0)
         files.setSpacing(0)
-        files.addLayout(bar)
+        files.addWidget(self.top)
+        files.addWidget(self.tools)
         files.addWidget(self.stack, 1)
+        self.dock = QFrame(self.files)  # floats over the files, so the list never moves under the pointer
+        self.dock.setObjectName("dock")
+        self.dock_row = QHBoxLayout(self.dock)
+        self.dock_row.setContentsMargins(16, 5, 6, 5)
+        self.dock_row.setSpacing(2)
+        self.dock.hide()
         self.details = Details(self)
         self.details.setVisible(self.config["details"])
         self.info.setChecked(self.config["details"])
+        browse = QWidget()
+        browse_row = QHBoxLayout(browse)
+        browse_row.setContentsMargins(0, 0, 0, 0)
+        browse_row.setSpacing(0)
+        browse_row.addWidget(self.files, 1)
+        browse_row.addWidget(self.details)
+        self.main = QStackedWidget()
+        self.main.addWidget(browse)
+        self.main.addWidget(self.settings)
         panel = QFrame()
         panel.setObjectName("panel")
         panel_row = QHBoxLayout(panel)
-        panel_row.setContentsMargins(1, 1, 0, 0)
-        panel_row.setSpacing(0)
-        panel_row.addLayout(files, 1)
-        panel_row.addWidget(self.details)
+        panel_row.setContentsMargins(1, 0, 0, 0)
+        panel_row.addWidget(self.main)
 
-        body = QHBoxLayout()
-        body.setSpacing(0)
-        body.addWidget(left_box)
-        body.addWidget(panel, 1)
         self.root = QWidget()
-        whole = QVBoxLayout(self.root)
+        whole = QHBoxLayout(self.root)
         whole.setContentsMargins(0, 0, 0, 0)
         whole.setSpacing(0)
-        whole.addLayout(top)
-        whole.addLayout(body, 1)
+        whole.addWidget(self.rail)
+        whole.addWidget(left_box)
+        whole.addWidget(panel, 1)
         self.setCentralWidget(self.root)
         self.setAcceptDrops(True)
         self.transfers = Transfers(self.root, self.client)
@@ -248,6 +327,14 @@ class Window(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.transfers.place()
+        self._place_dock()
+
+    def _place_dock(self) -> None:
+        for i in range(self.dock_row.count()):
+            self.dock_row.itemAt(i).widget().show()  # hidden widgets have no size yet
+        self.dock_row.activate()
+        self.dock.adjustSize()
+        self.dock.move(max(6, (self.files.width() - self.dock.width()) // 2), self.files.height() - self.dock.height() - 20)
 
     def dragEnterEvent(self, event) -> None:
         """An empty folder shows a note instead of a list, so the window takes the drop."""
@@ -267,9 +354,27 @@ class Window(QMainWindow):
                 self.history.pop()
             self.history.append((view, query))
         self.view, self.query = view, query
-        self.page = view if view in PAGES or view == "search" else "folder"
+        self.page = "settings" if view.startswith("settings:") else view if view in PAGES or view == "search" else "folder"
+        for name, entry in self.pages.items():
+            entry.setChecked(name == ("folder" if self.page == "search" else self.page))
+        settings = self.page == "settings"
+        self.left.setCurrentIndex(int(settings))
+        self.main.setCurrentIndex(int(settings))
         self.list.clearSelection()
-        self.refresh()
+        if settings:
+            section = view.split(":")[1]
+            for name, pick in self.section_buttons.items():
+                pick.setChecked(name == section)
+                if name == section:
+                    pick.setFocus()
+            self.request += 1  # an answer for the page before this one comes too late
+            self.settings.open(section)
+        else:
+            self.stack.currentWidget().setFocus()
+            self.refresh()
+
+    def open_settings(self, section: str = "profile") -> None:
+        self.go(f"settings:{section}")
 
     def back(self) -> None:
         if len(self.history) > 1:
@@ -288,6 +393,8 @@ class Window(QMainWindow):
             self.go(self.me["root_id"])
 
     def refresh(self, then: Callable | None = None) -> None:
+        if self.page == "settings":
+            return
         self.request += 1
         current, view, page, query = self.request, self.view, self.page, self.query
         opened = set(self.side.opened)
@@ -352,7 +459,7 @@ class Window(QMainWindow):
             self.client.outside_url = outside
 
     def _poll(self) -> None:
-        if not self.isVisible() or self.isMinimized() or self.preview:
+        if not self.isVisible() or self.isMinimized() or self.preview or self.page == "settings":
             return
 
         def ok(got: dict) -> None:
@@ -370,13 +477,13 @@ class Window(QMainWindow):
             self.me, self.picture = got
             self.name.setText(self.me["cloud_name"])
             self.setWindowTitle(self.me["cloud_name"])
-            self.face.setIcon(QIcon(avatar(self.me["display_name"], 32, self.picture)))
+            self.face.setIcon(QIcon(avatar(self.me["display_name"], 36, self.picture)))
 
         def work():
             me = self.client.get("/me")
             return me, self.client.bytes(f"/users/{me['id']}/avatar") if me["has_avatar"] else None
 
-        self.face.setIcon(QIcon(avatar(self.me["display_name"], 32)))
+        self.face.setIcon(QIcon(avatar(self.me["display_name"], 36)))
         run(self, work, ok)
 
     # ---- drawing ------------------------------------------------------------------
@@ -385,7 +492,6 @@ class Window(QMainWindow):
         kept = {n["id"] for n in self.selection()}
         places = [v.verticalScrollBar().value() for v in (self.list, self.grid)]
         self.model.show(self.nodes, self.page)
-        self.list.setSortingEnabled(self.page not in ("recent", "trash", "photos"))
         for i, n in enumerate(self.model.nodes):
             if n["id"] in kept:
                 self.list.selectionModel().select(
@@ -410,34 +516,46 @@ class Window(QMainWindow):
     def _show_view(self) -> None:
         grid = self.config["grid"] or self.page == "photos"
         self.stack.setCurrentWidget(self.grid if grid else self.list)
-        self.flip.setVisible(self.page != "photos")
-        self.flip.setIcon(theme.icon("list" if grid else "grid", "muted"))
-        self.flip.setToolTip("Show as list" if grid else "Show as grid")
+        self.as_list.setChecked(not grid)
+        self.as_grid.setChecked(grid)
 
     def _draw_crumbs(self) -> None:
         clear(self.crumbs)
         clear(self.extra)
-        if self.folder:
-            path = self.folder["path"]
-            for i, p in enumerate(path):
-                if i:
-                    self.crumbs.addWidget(label("›", "muted"))
-                crumb = button(p["name"] if len(p["name"]) < 34 else p["name"][:32] + "…", lambda p=p: self.go(p["id"]), "crumb")
-                self.crumbs.addWidget(crumb)
-            drive = next((d for d in self.drives if d["root_id"] == self.folder["id"] and d["kind"] == "shared"), None)
-            if drive:
-                self.crumbs.addWidget(icon_button("people", "Members", lambda: dialogs.drive_dialog(self, self.client, drive, self.refresh)))
-        else:
-            title = label(f"Results for “{self.query}”" if self.page == "search" else PAGES[self.page][1], "title")
-            title.setContentsMargins(8, 4, 0, 4)
-            self.crumbs.addWidget(title)
+        path = self.folder["path"] if self.folder else []
+        for i, p in enumerate(path[:-1]):
+            if i:
+                self.crumbs.addWidget(label("›", "muted"))
+            name = p["name"] if len(p["name"]) < 26 else p["name"][:24] + "…"
+            self.crumbs.addWidget(button(name, lambda p=p: self.go(p["id"]), "crumb"))
         self.crumbs.addStretch(1)
+        self.title.setText(self.folder["name"] if self.folder else f"Results for “{self.query}”" if self.page == "search" else PAGES[self.page][2])
+        self.members.setVisible(self._shared_drive() is not None)
+        self.count.setText("1 item" if len(self.nodes) == 1 else f"{len(self.nodes)} items")
+        self.sorter.setText(SORTS[self.model.key])
+        self.sorter.setVisible(self.page not in ("recent", "trash", "photos") and len(self.nodes) > 1)
+        self.switch.setVisible(self.page != "photos")
         if self.page == "trash" and self.nodes:
             self.extra.addWidget(button("Empty trash", self._empty_trash, "danger"))
         elif self.page == "photos":
-            self.extra.addWidget(button("Photo backup", lambda: dialogs.sync_dialog(self, self), icon="upload"))
+            self.extra.addWidget(button("Photo backup", lambda: self.open_settings("sync"), "tool", "upload"))
         elif self.page == "shared":
-            self.extra.addWidget(button("Enter a key", self.redeem, icon="key"))
+            self.extra.addWidget(button("Enter a key", self.redeem, "tool", "key"))
+
+    def _shared_drive(self) -> dict | None:
+        return next((d for d in self.drives if self.folder and d["root_id"] == self.folder["id"] and d["kind"] == "shared"), None)
+
+    def _members(self) -> None:
+        dialogs.drive_dialog(self, self.client, self._shared_drive(), self.refresh)
+
+    def _sort_menu(self) -> None:
+        def by(key: int, down: bool) -> None:
+            self.model.sort(key, Qt.SortOrder.DescendingOrder if down else Qt.SortOrder.AscendingOrder)
+            self.sorter.setText(SORTS[key])
+
+        key, down = self.model.key, self.model.down
+        items = [("check" if i == key else "", text, lambda i=i: by(i, i > 1)) for i, text in enumerate(SORTS)]
+        drop_menu(self, [*items, "-", ("sort", "Reverse the order", lambda: by(key, not down))], self.sorter.mapToGlobal(QPoint(0, self.sorter.height() + 4)))
 
     def _note(self, icon: str, title: str, text: str, extra: QWidget | None = None) -> None:
         clear(self.note_column)
@@ -456,19 +574,31 @@ class Window(QMainWindow):
 
     def _selected(self) -> None:
         some = self.selection()
-        clear(self.picked_row)
-        self.picked.setVisible(bool(some))
+        clear(self.dock_row)
+        self.dock.setVisible(bool(some))
         if some:
-            self.picked_row.addWidget(icon_button("close", "Clear selection", self.list.clearSelection))
-            self.picked_row.addWidget(label(f"{len(some)} selected  "))
+            words = label(f"{len(some)} selected")
+            words.setContentsMargins(0, 0, 8, 0)
+            self.dock_row.addWidget(words)
             for item in self._actions(some):
                 if item and item != "-" and item[1] in ("Share", "Download", "Move", "Move to trash", "Restore", "Delete for good"):
-                    self.picked_row.addWidget(icon_button(*item))
+                    icon, text, do = item
+                    pick = button("Trash" if text == "Move to trash" else text, do, "dock", icon)
+                    pick.setToolTip(text)
+                    self.dock_row.addWidget(pick)
+            shut = button("", self.list.clearSelection, "dock", "close")
+            shut.setToolTip("Clear selection")
+            shut.setAccessibleName("Clear selection")
+            self.dock_row.addWidget(shut)
+            self._place_dock()
+            self.dock.raise_()
         if self.details.isVisibleTo(self):
             self.details.show_node(some[0] if some else self.folder, self.revision)
 
-    def _flip(self) -> None:
-        self.config.set(grid=not self.config["grid"])
+    def _look(self, grid: bool) -> None:
+        self.config.set(grid=grid)
+        self.as_list.setChecked(not grid)
+        self.as_grid.setChecked(grid)
         if self.nodes:
             self._show_view()
 
@@ -498,7 +628,7 @@ class Window(QMainWindow):
         if do:
             line.addWidget(button(action, lambda: (close(), do())))
         box.adjustSize()
-        box.move((self.root.width() - box.width()) // 2, self.root.height() - box.height() - 24)
+        box.move((self.root.width() - box.width()) // 2, 18)
         box.show()
         box.raise_()
         QTimer.singleShot(7000 if do else 4000, box, close)
@@ -561,7 +691,7 @@ class Window(QMainWindow):
 
     def _new_menu(self, at: QPoint | None = None) -> None:
         client = self.client
-        target = self.folder if can(self.folder, "editor") else {"id": self.me["root_id"], "name": "My Drive"}
+        target = self.folder if can(self.folder, "editor") else {"id": self.me["root_id"], "name": "My files"}
         parent = target["id"]
 
         def folder(name: str) -> None:
@@ -589,26 +719,17 @@ class Window(QMainWindow):
             ("upload", "Upload files", files), ("folder-up", "Upload a folder", whole_folder), "-",
             ("key", "Enter a share key", self.redeem),
             ("shared-drive", "New shared drive", lambda: ask(self, "New shared drive", "Name", drive, ok="Create")) if self.me["role"] == "owner" else None,
-        ], at or self.new.mapToGlobal(QPoint(0, self.new.height() + 4)))  # fmt: skip
+        ], at or self.new.mapToGlobal(QPoint(self.new.width() - 220, self.new.height() + 4)))  # fmt: skip
 
     def _account_menu(self) -> None:
-        me, client = self.me, self.client
-        profile = lambda tab=0: dialogs.profile_dialog(self, client, self._me_changed, tab)  # noqa: E731
-        owner = me["role"] == "owner"
-        admin = lambda tab=0: dialogs.admin_dialog(self, client, me, self._me_changed, tab)  # noqa: E731
-        dark = theme.is_dark(self.config["theme"])
+        me = self.me
         items = [
-            ("share", "Your account", profile), ("lock", "Security", lambda: profile(1)),
-            ("phone", "Connect a phone", lambda: dialogs.pair_dialog(self, client)),
-            ("gear", "Manage this cloud", admin) if owner else ("people", "Groups", lambda: dialogs.groups_dialog(self, client, me)),
-            ("globe", "Funnel", lambda: admin(3)) if owner else None, "-",
+            ("user", "Profile", self.open_settings), ("phone", "Connect a phone", lambda: dialogs.pair_dialog(self, self.client)), "-",
             ("home", "Open in the browser", lambda: QDesktopServices.openUrl(self.browser_link())),
-            ("link", "Copy link to this cloud", lambda: (copy_text(me["link"]), self.toast("Link copied"))),
-            ("home", "Change server", self.change_wanted.emit) if self.config.mode == "client" else None,
-            ("list", "Use light colors" if dark else "Use dark colors", lambda: self.theme_chosen.emit("light" if dark else "dark")), "-",
+            ("link", "Copy link to this cloud", lambda: (copy_text(me["link"]), self.toast("Link copied"))), "-",
             ("logout", "Sign out", self.sign_out), ("close", "Quit", self.quit_wanted.emit),
         ]  # fmt: skip
-        drop_menu(self, items, self.face.mapToGlobal(QPoint(-190, self.face.height() + 6)))
+        drop_menu(self, items, self.face.mapToGlobal(QPoint(self.face.width() + 6, -170)))
 
     def browser_link(self) -> str:
         """On the server's own computer, plain localhost works without a certificate warning."""
@@ -647,7 +768,7 @@ class Window(QMainWindow):
         self.change(lambda: [self.client.delete(f"/nodes/{i}") for i in ids], said, undo)
 
     def _empty_trash(self) -> None:
-        text = "Everything in the trash of My Drive is deleted for good. This can't be undone."
+        text = "Everything in the trash of My files is deleted for good. This can't be undone."
         confirm(self, "Empty the trash?", text, "Delete for good", lambda: self.change(lambda: self.client.post("/trash/empty"), "Trash emptied"))
 
     def redeem(self, code: str = "") -> None:
@@ -791,7 +912,7 @@ class Window(QMainWindow):
     def _draw_sync(self) -> None:
         states = {self.sync_state[0], self.photo_state[0]}
         color = "danger" if states & {"error", "missing", "many_deletes"} else "accent" if "busy" in states else "ok" if "ok" in states else "muted"
-        self.sync_button.setIcon(theme.icon("sync", color))
+        self.sync_button.setIcon(theme.icon("sync", color, 22))
         said = ". ".join(t for t in (self.sync_state[1], self.photo_state[1]) if t)
         self.sync_button.setToolTip(said or "Sync and photo backup")
         self.sync_changed.emit()

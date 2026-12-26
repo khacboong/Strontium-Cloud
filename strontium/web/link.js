@@ -24,15 +24,15 @@ async function load(node = "") {
   document.title = item.name;
   const open = (n) => (n.kind === "folder" ? load(n.id) : openPreview(children.length ? children.filter((c) => c.kind === "file") : [n], n, { urls }));
   const row = (n) => el("div", { class: "item", tabindex: 0, onclick: () => open(n), onkeydown: (e) => e.key === "Enter" && open(n) },
-    el("div", { class: "name" }, typeIcon(n), el("span", { class: "cut" }, n.name)), el("span", { class: "muted wide-only" }, when(n.modified_at)), el("span", { class: "wide-only" }), el("span", { class: "muted num wide-only" }, n.kind === "file" ? size(n.size) : ""),
+    el("div", { class: "name" }, el("span", { class: `tile t-${typeOf(n)}` }, typeIcon(n)), el("div", { class: "grow" }, el("b", { class: "cut" }, n.name), el("div", { class: "muted small" }, when(n.modified_at)))), el("span", { class: "muted num wide-only" }, n.kind === "file" ? size(n.size) : ""),
     el("a", { class: "iconbtn", href: urls(n).download, download: "", title: "Download", "aria-label": `Download ${n.name}`, onclick: (e) => e.stopPropagation() }, icon("download")));
-  const crumbs = path.flatMap((p, i) => [i > 0 && icon("chevron"), el("button", { class: "crumb cut", onclick: () => load(p.id) }, p.name)]).filter(Boolean);
+  const crumbs = path.slice(0, -1).flatMap((p, i) => [i > 0 && icon("chevron"), el("button", { class: "crumb cut", onclick: () => load(p.id) }, p.name)]).filter(Boolean);
   const single = item.kind === "file" && el("div", { class: "empty" }, typeOf(item) === "photo" ? el("img", { src: urls(item).thumb + "size=1600", alt: "", class: "shared-photo" }) : typeIcon(item),
     el("h1", {}, item.name), el("p", { class: "muted" }, `${size(item.size)}, shared by ${data.shared_by}`), el("div", { class: "row" }, button("Open", () => open(item)), el("a", { class: "btn primary", href: urls(item).download, download: "" }, "Download")));
   document.body.replaceChildren(el("div", { class: "app link-page" },
     el("header", { class: "top" }, el("div", { class: "brand" }, el("img", { src: "/web/logo.svg", alt: "" }), el("span", {}, "Strontium Cloud")), el("span", { class: "grow" }), el("span", { class: "muted cut" }, `Shared by ${data.shared_by}`)),
     el("main", { class: "main" }, el("div", { class: "files" }, single || [
-      el("div", { class: "bar" }, el("div", { class: "crumbs" }, crumbs), el("a", { class: "btn", href: urls(item).download, download: "" }, icon("download"), "Download all")),
+      el("div", { class: "top" }, el("div", { class: "where" }, crumbs.length > 0 && el("div", { class: "crumbs" }, crumbs), el("h1", { class: "cut" }, item.name)), el("a", { class: "btn", href: urls(item).download, download: "" }, icon("download"), "Download all")),
       el("div", { class: "scroll" }, children.length ? children.map(row) : el("div", { class: "empty" }, el("p", {}, "This folder is empty."))),
     ]))));
 }

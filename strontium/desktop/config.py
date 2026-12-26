@@ -18,7 +18,7 @@ def config_dir() -> Path:
 class Config:
     DEFAULTS = {
         "home_url": "", "outside_url": "", "cert": None, "token": "", "user": "", "grid": False, "details": False,
-        "theme": "system", "sync_folder": "", "sync_on": False, "photo_folders": [], "photos_on": False, "geometry": "",
+        "theme": "system", "color": "green", "sync_folder": "", "sync_on": False, "photo_folders": [], "photos_on": False, "geometry": "",
     }  # fmt: skip
 
     def __init__(self, mode: str = "home"):

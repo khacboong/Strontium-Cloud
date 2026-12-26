@@ -18,7 +18,7 @@ from strontium import __version__
 from strontium.client.api import CloudClient
 from strontium.common import home_folder
 
-from . import dialogs, theme
+from . import theme
 from .config import Config, config_dir
 from .connect import Gate, known, split_link
 from .tasks import message_of, run
@@ -45,7 +45,7 @@ class Desktop(QObject):
         self.client: CloudClient | None = None
         self.quitting = False
         self.told = False
-        theme.apply(app, self.config["theme"])
+        theme.apply(app, self.config["theme"], self.config["color"])
         app.setWindowIcon(theme.app_icon())
         app.styleHints().colorSchemeChanged.connect(lambda _: self.recolor() if self.config["theme"] == "system" else None)
         app.setQuitOnLastWindowClosed(False)
@@ -172,7 +172,7 @@ class Desktop(QObject):
         self.window = Window(self.config, self.client, me)
         self.window.installEventFilter(self)
         self.window.signed_out.connect(self.signed_out)
-        self.window.theme_chosen.connect(self.choose_theme)
+        self.window.look_chosen.connect(self.choose_look)
         self.window.change_wanted.connect(self.change_server)
         self.window.quit_wanted.connect(self.quit)
         if not self.hidden or not self.tray:
@@ -205,8 +205,8 @@ class Desktop(QObject):
         self.config.forget_account()
         self.enter()
 
-    def choose_theme(self, choice: str) -> None:
-        self.config.set(theme=choice)
+    def choose_look(self, mode: str, color: str) -> None:
+        self.config.set(theme=mode, color=color)
         self.recolor()
 
     def recolor(self) -> None:
@@ -215,12 +215,14 @@ class Desktop(QObject):
             self.window.toast("The colors change after your transfers finish.")
             self.window.transfers.finished.connect(self.recolor)
             return
-        theme.apply(self.app, self.config["theme"])
+        theme.apply(self.app, self.config["theme"], self.config["color"])
         if self.window:
-            me, was_open = self.window.me, self.window.isVisible()
+            me, was_open, view = self.window.me, self.window.isVisible(), self.window.view
             self.close_window()
             self.hidden = not was_open
             self.open_window(me)
+            if self.window.view != view != "search":
+                self.window.go(view)
 
     def show(self) -> None:
         self.hidden = False
@@ -233,7 +235,7 @@ class Desktop(QObject):
     def show_sync(self) -> None:
         self.show()
         if self.window:
-            dialogs.sync_dialog(self.window, self.window)
+            self.window.open_settings("sync")
 
     def eventFilter(self, watched, event) -> bool:
         if event.type() == event.Type.Close and not self.quitting:

@@ -11,11 +11,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from conftest import PASSWORD, free_port  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog, QLabel, QLineEdit  # noqa: E402
 
 from strontium.client.api import CloudClient  # noqa: E402
 from strontium.desktop import app as desktop_app  # noqa: E402
 from strontium.desktop import host as desktop_host  # noqa: E402
+from strontium.desktop import theme  # noqa: E402
 from strontium.desktop.config import Config  # noqa: E402
 from strontium.desktop.connect import split_link  # noqa: E402
 from strontium.desktop.files import natural  # noqa: E402
@@ -310,6 +311,38 @@ def test_live_editing_with_someone_else(window):
     wait(lambda: window.client.bytes(f"/nodes/{note['id']}/content").decode() == final)
 
 
+def test_settings_pages_and_colors(window):
+    window.pages["settings"].click()
+    for name, pane in window.settings.panes.items():
+        window.section_buttons[name].click()
+        wait(lambda pane=pane: pane.column.count() > 1 and pane.isVisible())
+        assert not window.settings.error.isVisible(), name
+    assert {"profile", "appearance", "storage", "address"} <= set(window.settings.panes)
+    window.open_settings("profile")
+    wait(lambda: any(e.accessibleName() == "Name" for e in shown(window.settings, QLineEdit)))
+    fill(window.settings, name="Ada L")
+    press(window.settings, "Save name")
+    wait(lambda: window.client.get("/me")["display_name"] == "Ada L")
+    window.open_settings("appearance")
+    desktop = window.desktop
+    press(window.settings, "Dark")
+    wait(lambda: desktop.window is not window)
+    assert desktop.window.view == "settings:appearance" and Config()["theme"] == "dark"
+    press(desktop.window.settings, "Violet")
+    wait(lambda: Config()["color"] == "violet")
+    desktop.window.pages["folder"].click()
+    wait(lambda: desktop.window.nodes and desktop.window.files.isVisible())
+
+
+@pytest.mark.parametrize("color", [*theme.COLORS, "#ffff00", "#000000", "#ffffff"])
+def test_text_in_any_color_can_be_read(color):
+    for dark, back in ((False, theme.LIGHT), (True, theme.DARK)):
+        made = theme.shades(color, dark)
+        assert theme._contrast(theme._parts(made["accent"]), theme._parts(back["surface"])) >= 4.5
+        assert theme._contrast(theme._parts(made["accent"]), theme._parts(made["on_accent"])) >= 4.5
+        assert theme._contrast(theme._parts(made["accent"]), theme._parts(made["select"])) >= 4
+
+
 def test_share_dialog_makes_a_key(window):
     folder = window.client.post("/folders", parent_id=window.folder["id"], name="Recipes")
     node = window.client.get(f"/nodes/{folder['id']}")
@@ -349,17 +382,36 @@ def test_closing_a_dead_session_asks_to_sign_in(window):
 
 
 def test_host_a_cloud_from_the_app(start, tmp_path, monkeypatch):
-    monkeypatch.setenv("STRONTIUM_DATA", str(tmp_path / "cloud"))
+    monkeypatch.setenv("STRONTIUM_HOME", str(tmp_path / "home"))
     port = free_port()
     monkeypatch.setattr(desktop_host, "PORT", port)
     monkeypatch.setattr(desktop_host, "ADDRESS", f"https://localhost:{port}")
     Config().set(home_url="https://other.example", token="for the other one")
     desktop = start(server=None)
     wait(lambda: shown(desktop.gate, QAbstractButton, "Create owner account"), 30)
+    (tmp_path / "Disk").mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path / "Disk"))
+    press(desktop.gate, "Choose another folder")
+    press(dialog(), "Move")
+    wait(lambda: shown(desktop.gate, QLabel, str(tmp_path / "Disk")))
+    wait(lambda: desktop.gate.submit.isEnabled())
     fill(desktop.gate, name_of_your_server="Bond Local Cloud", your_name="Ada", username="ada", password=PASSWORD)
     press(desktop.gate, "Create owner account")
     wait(lambda: desktop.window)
     assert desktop.window.me["role"] == "owner" and desktop.window.me["cloud_name"] == "Bond Local Cloud"
+    (tmp_path / "Second").mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path / "Second"))
+    desktop.window.open_settings("storage")
+    press(desktop.window, "Choose a folder")
+    press(dialog(), "Move")
+    wait(lambda: shown(desktop.window, QLabel, "Everything was moved and checked."), 30)
+    assert shown(desktop.window, QLabel, str(tmp_path / "Second"))
+    buttons = lambda: shown(desktop.window, QAbstractButton, "Delete the old copy")  # noqa: E731
+    for left in (1, 0):  # the very first folder, and the one after it
+        wait(buttons)[0].click()
+        press(dialog(), "Delete for good")
+        wait(lambda left=left: len(buttons()) == left)
+    assert not (tmp_path / "Disk").exists() and not (tmp_path / "home" / "server").exists()
     process = desktop.host.process
     desktop.close_window()
     desktop.host.stop()

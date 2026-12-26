@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -146,70 +146,92 @@ class FileModel(QAbstractTableModel):
         return self.thumbs[key]
 
 
-class RowDelegate(QStyledItemDelegate):
-    """Draws the name with its icon and marks. The style sheet does the rest."""
-
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
-        option.state &= ~QStyle.StateFlag.State_HasFocus
-        if index.column():
-            super().paint(painter, option, index)
-            return
-        node = index.data(NODE)
-        self.initStyleOption(option, index)
-        option.text = ""
-        option.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
-        area = option.rect.adjusted(12, 0, -8, 0)
-        middle = area.center().y()
-        painter.drawPixmap(area.left(), middle - 10, type_pixmap(node))
-        marks = [name for name, on in (("people", node.get("shared") and node["kind"] == "file"), ("star-on", node.get("starred"))) if on]
-        room = area.width() - 32 - 22 * len(marks)
-        text = option.fontMetrics.elidedText(node["name"], Qt.TextElideMode.ElideMiddle, room)
-        painter.setPen(QColor(theme.C["text"]))
-        painter.drawText(QRect(area.left() + 32, area.top(), room, area.height()), Qt.AlignmentFlag.AlignVCenter, text)
-        x = area.left() + 32 + option.fontMetrics.horizontalAdvance(text) + 8
-        for name in marks:
-            painter.drawPixmap(x, middle - 8, theme.pixmap(name, "muted", 16))
-            x += 22
-        if index.model().drop_id == node["id"]:
-            painter.setPen(QPen(QColor(theme.C["accent"]), 2))
-            painter.drawRect(option.rect.adjusted(1, 1, -1, -2))
+def subline(node: dict, page: str) -> str:
+    date = when(node.get("trashed_at") if page == "trash" else node["modified_at"])
+    by = f"Shared by {node['shared_by']}" if node.get("shared_by") else node["modified_by"]
+    return ", ".join(part for part in (f"Deleted {date}" if page == "trash" else date, by) if part)
 
 
-class CardDelegate(QStyledItemDelegate):
+def draw_tile(painter: QPainter, area: QRectF, node: dict, model: FileModel, icon: int, radius: float = 9) -> None:
+    """The picture of a photo, or an icon on a light tint of its color."""
+    shape = QPainterPath()
+    shape.addRoundedRect(area, radius, radius)
+    picture = model.thumb(node) if type_of(node) == "photo" else None
+    if picture:
+        painter.save()
+        painter.setClipPath(shape)
+        scale = max(area.width() / picture.width(), area.height() / picture.height())
+        w, h = area.width() / scale, area.height() / scale
+        painter.drawPixmap(area, picture, QRectF((picture.width() - w) / 2, (picture.height() - h) / 2, w, h))
+        painter.restore()
+        return
+    painter.fillPath(shape, QColor(theme.mixed(type_of(node), 0.13)))
+    middle = area.center()
+    painter.drawPixmap(QPointF(middle.x() - icon / 2, middle.y() - icon / 2), type_pixmap(node, icon))
+
+
+def marks_of(node: dict) -> list[str]:
+    return [name for name, on in (("people", node.get("shared") and node["kind"] == "file"), ("star-on", node.get("starred"))) if on]
+
+
+class Delegate(QStyledItemDelegate):
+    size = QSize(200, 58)
+    side = 0  # free space on the left and right
+
     def sizeHint(self, option, index) -> QSize:
-        return CARD
+        return self.size
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         node, model = index.data(NODE), index.model()
-        chosen, over = option.state & QStyle.StateFlag.State_Selected, option.state & QStyle.StateFlag.State_MouseOver
-        area = QRectF(option.rect).adjusted(6, 6, -6, -6)
+        area = QRectF(option.rect).adjusted(self.side, 0, -self.side, 0)
         painter.save()
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         drop = model.drop_id == node["id"]
-        painter.setPen(QPen(QColor(theme.C["accent"]), 2) if drop else Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.C["select" if chosen else "hover" if over else "sunken"]))
-        painter.drawRoundedRect(area, 12, 12)
-        painter.drawPixmap(int(area.left()) + 10, int(area.top()) + 9, type_pixmap(node))
-        marks = 22 if node.get("starred") else 0
-        room = int(area.width()) - 48 - marks
-        painter.setPen(QColor(theme.C["text"]))
-        text = option.fontMetrics.elidedText(node["name"], Qt.TextElideMode.ElideMiddle, room)
-        painter.drawText(QRectF(area.left() + 38, area.top(), room, 38), Qt.AlignmentFlag.AlignVCenter, text)
-        if marks:
-            painter.drawPixmap(int(area.right()) - 26, int(area.top()) + 11, theme.pixmap("star-on", "muted", 16))
-        cover = area.adjusted(8, 38, -8, -8)
-        shape = QPainterPath()
-        shape.addRoundedRect(cover, 7, 7)
-        painter.setClipPath(shape)
-        painter.fillRect(cover, QColor(theme.C["surface"]))
-        picture = model.thumb(node) if type_of(node) == "photo" else None
-        if picture:
-            scale = max(cover.width() / picture.width(), cover.height() / picture.height())
-            w, h = cover.width() / scale, cover.height() / scale
-            painter.drawPixmap(cover, picture, QRectF((picture.width() - w) / 2, (picture.height() - h) / 2, w, h))
-        else:
-            painter.drawPixmap(int(cover.center().x()) - 22, int(cover.center().y()) - 22, type_pixmap(node, 44))
+        chosen, over = option.state & QStyle.StateFlag.State_Selected, option.state & QStyle.StateFlag.State_MouseOver
+        if chosen or over or drop:
+            painter.setPen(QPen(QColor(theme.C["accent"]), 2) if drop else Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.C["select" if chosen or drop else "hover"]))
+            painter.drawRoundedRect(area.adjusted(1, 1, -1, -1), 10, 10)
+        self.draw(painter, area, node, model, option)
         painter.restore()
+
+    def words(self, painter: QPainter, option, area: QRectF, node: dict, page: str) -> None:
+        """The name, and under it when it changed and by whom."""
+        marks = marks_of(node)
+        font = QFont(option.font)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.C["text"]))
+        middle, room = area.center().y(), area.width() - 21 * len(marks)
+        name = QFontMetrics(font).elidedText(node["name"], Qt.TextElideMode.ElideMiddle, int(room))
+        painter.drawText(QRectF(area.left(), middle - 19, room, 19), Qt.AlignmentFlag.AlignVCenter, name)
+        x = area.left() + QFontMetrics(font).horizontalAdvance(name) + 7
+        for mark in marks:
+            painter.drawPixmap(QPointF(x, middle - 17), theme.pixmap(mark, "muted", 15))
+            x += 21
+        painter.setFont(option.font)
+        painter.setPen(QColor(theme.C["muted"]))
+        text = option.fontMetrics.elidedText(subline(node, page), Qt.TextElideMode.ElideRight, int(area.width()))
+        painter.drawText(QRectF(area.left(), middle + 1, area.width(), 18), Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class RowDelegate(Delegate):
+    side = 16
+
+    def draw(self, painter: QPainter, area: QRectF, node: dict, model: FileModel, option) -> None:
+        draw_tile(painter, QRectF(area.left() + 10, area.center().y() - 18, 37, 37), node, model, 20)
+        size = 84 if area.width() > 420 else 0
+        self.words(painter, option, area.adjusted(60, 0, -size - 14, 0), node, model.page)
+        if size and node["kind"] == "file":
+            painter.drawText(area.adjusted(0, 0, -16, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, size_text(node["size"]))
+
+
+class CardDelegate(Delegate):
+    size = CARD
+
+    def draw(self, painter: QPainter, area: QRectF, node: dict, model: FileModel, option) -> None:
+        draw_tile(painter, area.adjusted(8, 8, -8, -54), node, model, 46)
+        self.words(painter, option, QRectF(area.left() + 12, area.bottom() - 50, area.width() - 22, 44), node, model.page)
 
 
 class Drops:
@@ -269,20 +291,15 @@ class ListView(Drops, QTreeView):
         self.setObjectName("files")
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(True)
+        self.setHeaderHidden(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAllColumnsShowFocus(True)
         self.setItemDelegate(RowDelegate(self))
         self.setModel(model)
         self.prepare()
-        header = self.header()
-        header.setStretchLastSection(False)
-        header.setSectionsMovable(False)
-        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((1, 150), (2, 110), (3, 90)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
-            self.setColumnWidth(column, width)
-        self.setSortingEnabled(True)
-        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, model.columnCount()):
+            self.setColumnHidden(column, True)  # the delegate draws the whole row
 
 
 class GridView(Drops, QListView):

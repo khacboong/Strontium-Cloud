@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from urllib.parse import unquote
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -22,8 +22,9 @@ from strontium.common import fingerprint
 
 from . import theme
 from .dialogs import this_device
+from .settings import choose_storage
 from .tasks import message_of, run
-from .widgets import button, card, clear, field, label, row, text_input
+from .widgets import Attempts, button, card, clear, field, label, row, text_input
 
 
 def known(url: str, cert: str | None) -> dict:
@@ -47,7 +48,7 @@ def split_link(text: str) -> tuple[str, str, str]:
     return address, what if what in ("join", "pair", "key") else "", unquote(code)
 
 
-class Gate(QWidget):
+class Gate(Attempts, QWidget):
     """Shows one small form at a time in the middle of the window."""
 
     server_chosen = Signal(dict, str, str)  # what probe() found, and what the pasted link asked for
@@ -208,7 +209,7 @@ class Gate(QWidget):
     def _certificate(self, found: dict) -> QLabel | None:
         if not found["cert"] or "//localhost" in found["url"]:
             return None
-        text = "This server made its own certificate, and the app only accepts this one from now on. To be sure it's the right server, compare it with the fingerprint under Manage this cloud, General:\n"
+        text = "This server made its own certificate, and the app only accepts this one from now on. To be sure it's the right server, compare it with the fingerprint its owner sees in Settings, Name and address:\n"
         return label(text + found["fingerprint"], "muted", wrap=True, select=True)
 
     def login(self, found: dict, note: str = "") -> None:
@@ -232,7 +233,8 @@ class Gate(QWidget):
 
     def join(self, found: dict, invite: str = "") -> None:
         entries = {
-            "invite": ("Invite code or link", text_input(invite)), "display_name": ("Your name", text_input()), "username": ("Username", text_input()),
+            "invite": ("Invite code or link", text_input(invite)), "display_name": ("Your name", text_input()),
+            "username": ("Username", text_input(), "No spaces. Letters, digits, dots, dashes and underscores work."),
             "password": ("Password", text_input(password=True), "At least 10 characters"),
         }  # fmt: skip
         links = row(button("I already have an account", lambda: self.login(found), "link"), "stretch")
@@ -241,7 +243,39 @@ class Gate(QWidget):
     def setup(self, found: dict) -> None:
         entries = {
             "cloud_name": ("Name of your server", text_input("Strontium Cloud"), "People see this name when they connect."), "display_name": ("Your name", text_input()),
-            "username": ("Username", text_input()),
+            "username": ("Username", text_input(), "No spaces. Letters, digits, dots, dashes and underscores work."),
             "password": ("Password", text_input(password=True), "At least 10 characters. You are the owner, so choose a strong one."),
         }  # fmt: skip
-        self._form(found, "Set up your cloud", "/setup", "Create owner account", entries, [])
+        client = CloudClient(found["url"], found["cert"])
+        self.box.destroyed.connect(client.close)
+        place = label("", "muted", wrap=True)
+        change = button("Choose another folder", icon="folder")
+        storage = card(label("Files and accounts are stored in", "strong"), place, row(change, "stretch"))
+        busy = [False]
+
+        def look() -> None:
+            def ok(s: dict) -> None:
+                busy[0] = busy[0] and s["state"] in ("copying", "finishing")
+                place.setText(s["path"])
+                change.setVisible(not s["fixed"])
+                self.submit.setEnabled(not busy[0])
+                if s["state"] == "error":
+                    self.say(s["message"])
+                if busy[0]:
+                    QTimer.singleShot(500, storage, look)
+
+            def failed(e: Exception) -> None:
+                if busy[0]:  # the server is restarting in the new folder
+                    QTimer.singleShot(500, storage, look)
+
+            run(storage, lambda: client.get("/storage"), ok, failed)
+
+        def begun() -> None:
+            busy[0] = True
+            self.submit.setEnabled(False)
+            place.setText("Getting the new folder ready…")
+            look()
+
+        change.clicked.connect(lambda: choose_storage(self, client, begun))
+        self._form(found, "Set up your server", "/setup", "Create owner account", entries, [], storage)
+        look()

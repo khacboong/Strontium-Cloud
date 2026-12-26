@@ -1,4 +1,4 @@
-"""One-way photo backup: copies new pictures into Photos/<year>/<month> in My Drive."""
+"""One-way photo backup: copies new pictures into Photos/<year>/<month> in My files."""
 
 from __future__ import annotations
 
