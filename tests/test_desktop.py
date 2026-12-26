@@ -1,7 +1,9 @@
 """The desktop app, driven through its own buttons and fields against a real server."""
 
 import os
+import sys
 import time
+import traceback
 
 import pytest
 
@@ -68,6 +70,15 @@ def dialog():
 @pytest.fixture(scope="module")
 def qt():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def mistakes(monkeypatch):
+    """Qt goes on after an error in a button's code, so without this a broken button wouldn't fail its test."""
+    seen = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, error, trace: seen.append("".join(traceback.format_exception(kind, error, trace))))
+    yield seen
+    assert not seen, "\n".join(seen)
 
 
 @pytest.fixture
@@ -440,7 +451,7 @@ def test_funnel_page_applies_and_shows_errors(window):
     window.open_settings("funnel")
     page = window.settings
     wait(lambda: shown(page, QRadioButton))
-    choose = lambda name: next(b for b in shown(page, QRadioButton) if b.accessibleName() == name).click()  # noqa: E731
+    choose = lambda name: wait(lambda: [b for b in shown(page, QRadioButton) if b.accessibleName() == name])[0].click()  # noqa: E731
     choose("My devices")
     choose("My own tunnel or proxy")
     press(page, "Apply")
@@ -452,6 +463,13 @@ def test_funnel_page_applies_and_shows_errors(window):
     choose("Home network only")
     press(page, "Apply")
     wait(lambda: window.client.get("/admin/funnel")["access"] == "home")
+
+
+def test_a_mistake_in_the_app_is_shown(window, monkeypatch):
+    monkeypatch.setattr(sys, "excepthook", window.desktop.crashed)
+    window.toast("Old", "Do it", lambda: window.not_there())
+    press(window, "Do it")
+    wait(lambda: [x for x in shown(window, QLabel) if "mistake in the app" in x.text()])
 
 
 @pytest.mark.parametrize("color", [*theme.COLORS, "#ffff00", "#000000", "#ffffff"])

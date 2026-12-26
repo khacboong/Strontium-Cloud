@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import time
 
 from PySide6.QtCore import QObject, QTimer, qVersion
 from PySide6.QtGui import QGuiApplication
@@ -22,7 +23,7 @@ from . import theme
 from .config import Config, config_dir
 from .connect import Gate, known, split_link
 from .tasks import message_of, run
-from .widgets import confirm
+from .widgets import Attempts, confirm
 from .window import Window
 
 log = logging.getLogger("strontium")
@@ -45,6 +46,7 @@ class Desktop(QObject):
         self.client: CloudClient | None = None
         self.quitting = False
         self.told = False
+        self.last_crash = float("-inf")
         theme.apply(app, self.config["theme"], self.config["color"])
         app.setWindowIcon(theme.app_icon())
         app.styleHints().colorSchemeChanged.connect(lambda _: self.recolor() if self.config["theme"] == "system" else None)
@@ -232,6 +234,24 @@ class Desktop(QObject):
             shown.raise_()
             shown.activateWindow()
 
+    def crashed(self, kind: type[BaseException], error: BaseException, trace) -> None:
+        """A mistake in the app itself: the details go to the log, and the person sees that it didn't work."""
+        log.error("Something went wrong in the app", exc_info=(kind, error, trace))
+        if time.monotonic() - self.last_crash < 3:  # it may happen again with every repaint
+            return
+        self.last_crash = time.monotonic()
+        text = f"That didn't work because of a mistake in the app ({kind.__name__}). The log has the details."
+        try:
+            box = self.app.activeModalWidget()
+            if isinstance(box, Attempts):
+                box.say(text)
+            elif self.window:
+                self.window.toast(text)
+            elif self.gate:
+                self.gate.say(text)
+        except Exception:
+            log.exception("The message couldn't be shown")
+
     def show_sync(self) -> None:
         self.show()
         if self.window:
@@ -320,6 +340,7 @@ def main(server: dict | None = None) -> int:
     if listener is None:
         return 0
     desktop = Desktop(app, args.link, args.hidden, server)
+    sys.excepthook = desktop.crashed
     listener.newConnection.connect(lambda: (listener.nextPendingConnection().deleteLater(), desktop.show()))
     # Python only notices Ctrl+C while it runs, so give it a moment now and then.
     for sig in (signal.SIGINT, signal.SIGTERM):
