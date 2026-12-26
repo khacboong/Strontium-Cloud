@@ -1,9 +1,7 @@
-"""The first screens: set up a cloud here, or connect to one with its link."""
+"""The first screens: choose the server, sign in, join, or set up the cloud on its own computer."""
 
 from __future__ import annotations
 
-import socket
-import threading
 from collections.abc import Callable
 from urllib.parse import unquote
 
@@ -20,69 +18,45 @@ from PySide6.QtWidgets import (
 )
 
 from strontium.client.api import ApiError, CloudClient, probe
+from strontium.common import fingerprint
 
 from . import theme
 from .dialogs import this_device
 from .tasks import message_of, run
-from .widgets import button, card, clear, field, icon_label, label, row, text_input
+from .widgets import button, card, clear, field, label, row, text_input
+
+
+def known(url: str, cert: str | None) -> dict:
+    """Like probe(), for a server that was checked before. Only the certificate from back then is accepted."""
+    client = CloudClient(url, cert)
+    try:
+        return {"url": url, "cert": cert, "fingerprint": fingerprint(cert) if cert else "", "info": client.get("/info")}
+    finally:
+        client.close()
+
+
+def bare_code(text: str) -> str:
+    """People may paste a whole link where only its code is needed."""
+    return split_link(text)[2] or text.strip()
 
 
 def split_link(text: str) -> tuple[str, str, str]:
     """An address, and what the part after # asks for: https://home/#join=CODE → (https://home/, join, CODE)"""
     address, _, rest = text.strip().partition("#")
     what, _, code = rest.partition("=")
-    return address, what if what in ("join", "pair") else "", unquote(code)
-
-
-class Finder:
-    """Looks for clouds on the home network."""
-
-    def __init__(self, found: Callable[[str, str], None]):
-        self.found, self.zeroconf, self.stopped = found, None, False
-        self.lock = threading.Lock()  # start and stop run in the background, so they can overlap
-
-    def start(self) -> None:
-        with self.lock:
-            if self.stopped:
-                return
-            try:
-                from zeroconf import ServiceBrowser, Zeroconf
-
-                self.zeroconf = Zeroconf()
-                self.browser = ServiceBrowser(self.zeroconf, "_strontium._tcp.local.", self)
-            except Exception:  # no network, or a firewall. Typing the address still works.
-                pass
-
-    def add_service(self, zeroconf, kind: str, name: str) -> None:
-        info = zeroconf.get_service_info(kind, name)
-        if info and info.addresses:
-            scheme = "http" if (info.properties or {}).get(b"scheme") == b"http" else "https"
-            address = next((a for a in info.addresses if len(a) == 4), None)
-            if address and not self.stopped:
-                self.found(name.removesuffix(f".{kind}"), f"{scheme}://{socket.inet_ntoa(address)}:{info.port}")
-
-    def update_service(self, *_) -> None:
-        pass
-
-    def remove_service(self, *_) -> None:
-        pass
-
-    def stop(self) -> None:
-        self.stopped = True
-        with self.lock:
-            if self.zeroconf:
-                self.zeroconf.close()
+    return address, what if what in ("join", "pair", "key") else "", unquote(code)
 
 
 class Gate(QWidget):
     """Shows one small form at a time in the middle of the window."""
 
-    host_wanted = Signal()
+    server_chosen = Signal(dict, str, str)  # what probe() found, and what the pasted link asked for
+    change_wanted = Signal()
     signed_in = Signal(dict, str)  # what probe() found, and the token
-    _found = Signal(str, str)
 
-    def __init__(self):
+    def __init__(self, mode: str):
         super().__init__()
+        self.mode = mode
         self.setWindowTitle("Strontium Cloud")
         self.resize(900, 720)
         self.box = QFrame()
@@ -102,12 +76,9 @@ class Gate(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(scroll)
-        self.finder: Finder | None = None
-        self._found.connect(self._add_found)
         self.submit: QPushButton | None = None
 
     def _page(self, title: str, *items) -> None:
-        self.stop()
         clear(self.column)
         logo = QLabel()
         logo.setPixmap(theme.app_icon().pixmap(52, 52))
@@ -121,12 +92,6 @@ class Gate(QWidget):
         self.error = label("", "error", wrap=True)
         self.error.hide()
         return self.error
-
-    def stop(self) -> None:
-        if self.finder:
-            self.finder.stopped = True
-            run(self, self.finder.stop)
-            self.finder = None
 
     def _try(self, work: Callable, ok: Callable) -> None:
         self.error.hide()
@@ -153,34 +118,35 @@ class Gate(QWidget):
 
     # ---- pages ---------------------------------------------------------------
 
-    def welcome(self) -> None:
-        link = text_input(hint="https://… or 192.168.1.20")
-        go = self._submit("Connect", lambda: self.connect_to(link.text()), link)
+    def ask_server(self, address: str = "", back: Callable | None = None) -> None:
+        link = text_input(address, "https://… or 192.168.1.20")
+        go = self._submit("Next", lambda: self.check(link.text(), back), link)
         self._page(
-            "Welcome to Strontium Cloud",
-            card(label("Connect to a cloud", "strong"), label("Paste the link you use in the browser, an invite link, or the home computer's address.", "muted", wrap=True),
-                 row((link, 1), go)),
-        )  # fmt: skip
-        self.found_box = QVBoxLayout()
-        self.found_urls: set[str] = set()
-        self.column.addLayout(self.found_box)
-        self.column.addWidget(self._error())
-        self.column.addWidget(
-            card(label("Set up a new cloud on this computer", "strong"),
-                 label("Your files are stored here. The cloud works while this app is running and the computer is on.", "muted", wrap=True),
-                 row(button("Set up here", self.host_wanted.emit, icon="home"), "stretch"))
+            "Which server do you want to use?",
+            label("Paste the address or the invite link you got from the owner of the cloud. On the server's own computer it is localhost.", "muted", wrap=True),
+            field("Server address", link), self._error(), row(button("Cancel", back) if back else None, "stretch", go),
         )  # fmt: skip
         link.setFocus()
-        self.finder = Finder(self._found.emit)
-        run(self, self.finder.start)
+        link.selectAll()
 
-    def _add_found(self, name: str, url: str) -> None:
-        if self.finder is None or url in self.found_urls:
-            return
-        if not self.found_urls:
-            self.found_box.addWidget(label("Found on your home network", "strong"))
-        self.found_urls.add(url)
-        self.found_box.addWidget(card(row(icon_label("home"), (label(name, wrap=True), 1), button("Connect", lambda: self.connect_to(url)))))
+    def check(self, text: str, back: Callable | None = None) -> None:
+        """Ask the server for its name, and the person if that's the right one."""
+        address, what, code = split_link(text)
+        self._try(lambda: probe(address), lambda found: self.confirm_server(found, what, code, back))
+
+    def confirm_server(self, found: dict, what: str = "", code: str = "", back: Callable | None = None) -> None:
+        self.submit = button("Yes", lambda: self.server_chosen.emit(found, what, code), "primary")
+        name = label(found["info"]["name"], "title", wrap=True)
+        name.setObjectName("server-name")
+        self._page(
+            "Is this the right server?", card(name, label(found["url"], "muted", wrap=True)),
+            self._certificate(found),
+            row("stretch", button("No, change it", lambda: self.ask_server(found["url"], back)), self.submit),
+        )  # fmt: skip
+        self.submit.setFocus()
+
+    def _change(self) -> QPushButton | None:
+        return button("Change server", self.change_wanted.emit, "link") if self.mode == "client" else None
 
     def waiting(self, text: str) -> None:
         self.submit = None
@@ -188,15 +154,14 @@ class Gate(QWidget):
 
     def problem(self, title: str, text: str, again: Callable) -> None:
         self.submit = None
-        self._page(title, label(text, wrap=True), row(button("Try again", again, "primary"), button("Use another cloud", self.welcome), "stretch"))
+        self._page(title, label(text, wrap=True), row(button("Try again", again, "primary"), self._change(), "stretch"))
 
-    def connect_to(self, text: str) -> None:
-        address, what, code = split_link(text)
-        self._try(lambda: probe(address), lambda found: self.arrived(found, what, code))
-
-    def arrived(self, found: dict, what: str = "", code: str = "", hosting: bool = False) -> None:
+    def arrived(self, found: dict, what: str = "", code: str = "", again: Callable | None = None) -> None:
         if found["info"]["needs_setup"]:
-            self.setup(found, hosting)
+            if self.mode == "home":
+                self.setup(found)
+            else:
+                self.problem("This server isn't ready yet", "Its owner has to create the first account on the server's computer.", again)
         elif what == "pair":
             self.waiting("Signing in")
             self._send(found, "/pair", {"code": code}, lambda e: self.login(found, message_of(e)))
@@ -231,16 +196,19 @@ class Gate(QWidget):
                     more(e)
                 self.say(message_of(e))
 
-            self._send(found, path, {**{k: v[1].text() for k, v in entries.items()}, **{w.objectName(): w.text() for w in late_inputs}}, failed)
+            body = {k: v[1].text() for k, v in entries.items()}
+            if "invite" in body:
+                body["invite"] = bare_code(body["invite"])
+            self._send(found, path, {**body, **{w.objectName(): w.text() for w in late_inputs}}, failed)
 
         go = self._submit(submit, send, *(v[1] for v in entries.values()), *late_inputs)
-        self._page(title, *(field(*v) for v in entries.values()), late, self._error(), go, *extra, self._certificate(found))
+        self._page(title, *(field(*v) for v in entries.values()), late, self._error(), go, *extra)
         next(iter(entries.values()))[1].setFocus()
 
     def _certificate(self, found: dict) -> QLabel | None:
         if not found["cert"] or "//localhost" in found["url"]:
             return None
-        text = "This cloud made its own certificate, and the app will only accept this one from now on. To be sure it's really yours, compare it with the fingerprint under Manage this cloud, General:\n"
+        text = "This server made its own certificate, and the app only accepts this one from now on. To be sure it's the right server, compare it with the fingerprint under Manage this cloud, General:\n"
         return label(text + found["fingerprint"], "muted", wrap=True, select=True)
 
     def login(self, found: dict, note: str = "") -> None:
@@ -257,25 +225,23 @@ class Gate(QWidget):
                 code_box.show()
                 code.setFocus()
 
-        links = row(button("I have an invite code", lambda: self.join(found), "link"), "stretch", button("Use another cloud", self.welcome, "link"))
+        links = row(button("I have an invite code", lambda: self.join(found), "link"), "stretch", self._change())
         self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [links], code_box, failed)
         if note:
             self.say(note)
 
     def join(self, found: dict, invite: str = "") -> None:
         entries = {
-            "invite": ("Invite code", text_input(invite)), "display_name": ("Your name", text_input()), "username": ("Username", text_input()),
+            "invite": ("Invite code or link", text_input(invite)), "display_name": ("Your name", text_input()), "username": ("Username", text_input()),
             "password": ("Password", text_input(password=True), "At least 10 characters"),
         }  # fmt: skip
         links = row(button("I already have an account", lambda: self.login(found), "link"), "stretch")
         self._form(found, f"Join {found['info']['name']}", "/join", "Create account", entries, [links])
 
-    def setup(self, found: dict, hosting: bool) -> None:
+    def setup(self, found: dict) -> None:
         entries = {
-            "cloud_name": ("Name of your cloud", text_input("Strontium Cloud")), "display_name": ("Your name", text_input()),
+            "cloud_name": ("Name of your server", text_input("Strontium Cloud"), "People see this name when they connect."), "display_name": ("Your name", text_input()),
             "username": ("Username", text_input()),
             "password": ("Password", text_input(password=True), "At least 10 characters. You are the owner, so choose a strong one."),
         }  # fmt: skip
-        if not hosting:
-            entries["setup_code"] = ("Setup code", text_input(), "Shown in the server window on the home computer.")
         self._form(found, "Set up your cloud", "/setup", "Create owner account", entries, [])

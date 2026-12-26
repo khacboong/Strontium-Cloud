@@ -1,7 +1,9 @@
 #!/bin/sh
 # Starts Strontium Cloud. The first time, it asks which Python to use and installs what it needs.
-#   ./start.sh                   the desktop app
+#   ./start.sh                   the server on this computer, with its desktop app
 #   ./start.sh server            only the server, for a computer without a screen
+#   ./start.sh client            only the desktop app, for a server on another computer
+#   ./start.sh build             make the client app that you can give to other people
 #   ./start.sh --choose-python   ask again which Python to use
 cd "$(dirname "$0")" || exit 1
 

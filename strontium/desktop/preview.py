@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from strontium import ot
 from strontium.client.api import CloudClient
-from strontium.server.files import is_text_name
+from strontium.common import is_text_name
 
 from . import theme
 from .live import LiveText

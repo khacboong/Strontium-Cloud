@@ -12,9 +12,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from strontium import ot
+from strontium.common import is_text_name
 
 from .db import new_id
-from .files import ROLES, CloudError, is_text_name
+from .files import ROLES, CloudError
 
 if TYPE_CHECKING:
     from .context import Cloud, User

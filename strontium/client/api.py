@@ -18,8 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from strontium import __version__
-from strontium.server.files import file_sha256
-from strontium.server.tls import fingerprint
+from strontium.common import file_sha256, fingerprint
 
 DEFAULT_PORT = 8765
 AGENT = f"StrontiumCloud/{__version__}"
@@ -152,8 +151,8 @@ class CloudClient:
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 if "CERTIFICATE_VERIFY_FAILED" in str(e):
                     e = Offline(
-                        "The computer at this address isn't the cloud you connected to before. "
-                        "If the cloud was set up again, sign out and connect again."
+                        "The computer at this address isn't the server this app was set to use. "
+                        "Ask the owner of the cloud if the server was set up again."
                     )
                 error = e  # nothing was sent, so trying the other address is safe
                 continue

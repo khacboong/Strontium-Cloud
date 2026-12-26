@@ -10,7 +10,6 @@ import time
 from collections import deque
 
 from strontium.client.api import ApiError, probe
-from strontium.server.__main__ import default_data
 
 PORT = int(os.environ.get("STRONTIUM_PORT", "8765"))
 ADDRESS = f"https://localhost:{PORT}"
@@ -59,7 +58,3 @@ class Host:
             except subprocess.TimeoutExpired:
                 self.process.kill()
         self.process = None
-
-    @staticmethod
-    def data_folder() -> str:
-        return str(default_data())

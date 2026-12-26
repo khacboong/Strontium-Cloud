@@ -109,3 +109,10 @@ def test_a_large_log_starts_again(start, monkeypatch):
     start.save("the first long line")
     start.open_log([])
     assert "first" in start.LOG.with_name("strontium.old.log").read_text() and "first" not in start.LOG.read_text()
+
+
+@pytest.mark.parametrize("mode, package, ends", [("client", "[desktop]", ["strontium", "--client"]), ("build", "[desktop,build]", ["build_client.py"])])
+def test_client_and_build(start, mode, package, ends):
+    start.answers = ["yes"]
+    start.main([mode])
+    assert start.ran[1][-1].endswith(package) and start.ran[-1][-len(ends) :] == ends

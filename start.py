@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 CHOICE = HERE / ".python-choice.json"  # which Python was picked, and what is installed in it
 LOG = HERE / "logs" / "strontium.log"
 LOG_LIMIT = 2_000_000
+EXTRAS = {"app": "[desktop]", "client": "[desktop]", "server": "", "build": "[desktop,build]"}
 SECRETS = [
     (re.compile(r"#(join|pair|key)=[^\s\"'<>]+"), r"#\1=(hidden)"),
     (re.compile(r"/s/[\w-]{10,}"), "/s/(hidden)"),
@@ -145,7 +146,7 @@ def install(python: Path, mode: str, done: dict) -> None:
     if done.get(mode) == wanted:
         return
     say("Installing what Strontium Cloud needs. The first time takes a few minutes.")
-    package = f"{HERE}[desktop]" if mode == "app" else str(HERE)
+    package = f"{HERE}{EXTRAS[mode]}"
     # Not quiet, so that everyone can see that it's still busy.
     if run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-e", package], PYTHONWARNINGS="ignore"):
         stop("The installation didn't work. The lines above say why. Use --choose-python to pick another Python.")
@@ -157,8 +158,8 @@ def install(python: Path, mode: str, done: dict) -> None:
 def main(args: list[str]) -> int:
     open_log(args)
     mode = "app"
-    if args[:1] == ["server"]:
-        mode, args = "server", args[1:]
+    if args and args[0] in EXTRAS:
+        mode, args = args[0], args[1:]
     again = "--choose-python" in args
     args = [a for a in args if a != "--choose-python"]
     try:
@@ -171,12 +172,16 @@ def main(args: list[str]) -> int:
         python, done = picked, done if picked == python else {}
     install(python, mode, done)
 
+    if mode == "build":
+        return run([str(python), "build_client.py", *args])
+    if mode == "client":
+        args = ["--client", *args]
     say(f"Starting Strontium Cloud. What it prints is also saved in {LOG.relative_to(HERE)}")
-    if mode == "app" and os.name == "nt":  # without a console window that has to stay open
+    if mode != "server" and os.name == "nt":  # without a console window that has to stay open
         with LOG.open("ab") as log:
             subprocess.Popen([str(python.with_name("pythonw.exe")), "-m", "strontium", *args], cwd=HERE, stdout=log, stderr=log)
         return 0
-    code = run([str(python), "-m", "strontium" if mode == "app" else "strontium.server", *args])
+    code = run([str(python), "-m", "strontium.server" if mode == "server" else "strontium", *args])
     if code < 0:
         say(f"Strontium Cloud stopped because of a crash ({signal.Signals(-code).name}).")
         return 1

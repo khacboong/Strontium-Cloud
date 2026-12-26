@@ -7,7 +7,6 @@ import asyncio
 import contextlib
 import getpass
 import logging
-import os
 import selectors
 import signal
 import socket
@@ -18,23 +17,15 @@ from pathlib import Path
 
 import uvicorn
 
+from strontium.common import default_data, fingerprint
+
 from . import security
 from .app import Gate, create_app
 from .context import Cloud
 from .routes_accounts import check_password_rules, clear_2fa
-from .tls import ensure_certificate, fingerprint
+from .tls import ensure_certificate
 
 log = logging.getLogger("strontium")
-
-
-def default_data() -> Path:
-    if os.environ.get("STRONTIUM_DATA"):
-        return Path(os.environ["STRONTIUM_DATA"])
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "StrontiumCloud" / "server"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "StrontiumCloud" / "server"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "strontium-cloud" / "server"
 
 
 def lan_address() -> str:
@@ -130,23 +121,7 @@ class HomeServer(Server):
             sock.close()  # a failed handshake, such as a browser that doesn't trust the certificate yet
 
 
-async def announce(cloud: Cloud, address: str):
-    """Let the desktop app find this cloud on the home network."""
-    from zeroconf import ServiceInfo
-    from zeroconf.asyncio import AsyncZeroconf
-
-    name = cloud.db.get_setting("name", "Strontium Cloud")
-    label = f"{name} on {socket.gethostname()}".replace(".", " ").encode()[:60].decode("utf-8", "ignore")
-    info = ServiceInfo(
-        "_strontium._tcp.local.", f"{label}._strontium._tcp.local.", addresses=[socket.inet_aton(address)],
-        port=cloud.port, properties={"scheme": "https" if cloud.https else "http"}, server=f"strontium-{os.getpid()}.local.",
-    )  # fmt: skip
-    zeroconf = AsyncZeroconf()
-    await zeroconf.async_register_service(info, allow_name_change=True)
-    return zeroconf
-
-
-async def serve(cloud: Cloud, host: str, discover: bool = True, follow_stdin: bool = False) -> None:
+async def serve(cloud: Cloud, host: str, follow_stdin: bool = False) -> None:
     app = create_app(cloud)
     common = {"log_level": "warning", "server_header": False, "proxy_headers": False, "ws_max_size": 8_000_000}
     common["timeout_graceful_shutdown"] = 3
@@ -179,23 +154,14 @@ async def serve(cloud: Cloud, host: str, discover: bool = True, follow_stdin: bo
         threading.Thread(target=wait_for_parent, daemon=True).start()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, stop)
-    log.info("Strontium Cloud is running. Open it in a browser or in the desktop app:")
+    log.info("Server name: %s", cloud.db.get_setting("name", "Strontium Cloud"))
+    log.info("Strontium Cloud is running. Open it in a browser:")
     log.info("  on this computer:     http://localhost:%s", cloud.port)
     if host != "127.0.0.1":
         log.info("  on your home network: %s", cloud.lan_url)
     if cloud.db.one("SELECT 1 FROM users LIMIT 1") is None:
         log.info("Setup code for the first account: %s", cloud.setup_code)
-    zeroconf = None
-    if discover and host == "0.0.0.0" and address != "127.0.0.1":
-        try:
-            zeroconf = await announce(cloud, address)
-        except Exception as e:  # finding the cloud automatically is only a convenience
-            log.warning("Can't announce this cloud on the network: %s", e)
-    try:
-        await asyncio.gather(home.serve(), outside.serve())
-    finally:
-        if zeroconf:
-            await zeroconf.async_close()
+    await asyncio.gather(home.serve(), outside.serve())
 
 
 def port_is_free(host: str, port: int) -> bool:
@@ -216,7 +182,6 @@ def main() -> None:
     parser.add_argument("--funnel-port", type=int, default=8766, help="local port that tunnels connect to")
     parser.add_argument("--host", default="0.0.0.0", help="use 127.0.0.1 to hide it from the home network")
     parser.add_argument("--no-https", action="store_true", help="don't encrypt connections on the home network")
-    parser.add_argument("--no-discovery", action="store_true", help="don't announce this cloud on the home network")
     parser.add_argument("--follow-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reset-owner", action="store_true", help="set a new owner password, turn off its two-factor login and exit")
     args = parser.parse_args()
@@ -232,7 +197,7 @@ def main() -> None:
             sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
     log.info("Files are stored in %s", cloud.data)
     try:
-        asyncio.run(serve(cloud, args.host, not args.no_discovery, args.follow_stdin))
+        asyncio.run(serve(cloud, args.host, args.follow_stdin))
     finally:
         cloud.close()
 

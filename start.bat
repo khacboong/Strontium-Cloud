@@ -1,7 +1,9 @@
 @echo off
 rem Starts Strontium Cloud. The first time, it asks which Python to use and installs what it needs.
-rem   start.bat                   the desktop app
+rem   start.bat                   the server on this computer, with its desktop app
 rem   start.bat server            only the server
+rem   start.bat client            only the desktop app, for a server on another computer
+rem   start.bat build             make the client app that you can give to other people
 rem   start.bat --choose-python   ask again which Python to use
 setlocal
 cd /d "%~dp0"

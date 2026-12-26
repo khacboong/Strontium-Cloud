@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from strontium.server.__main__ import default_data
+from strontium.common import default_data
 
 
 def config_dir() -> Path:
@@ -17,11 +17,13 @@ def config_dir() -> Path:
 
 class Config:
     DEFAULTS = {
-        "home_url": "", "outside_url": "", "cert": None, "token": "", "hosting": False, "grid": False, "details": False,
+        "home_url": "", "outside_url": "", "cert": None, "token": "", "user": "", "grid": False, "details": False,
         "theme": "system", "sync_folder": "", "sync_on": False, "photo_folders": [], "photos_on": False, "geometry": "",
     }  # fmt: skip
 
-    def __init__(self):
+    def __init__(self, mode: str = "home"):
+        # home: this computer runs the server. client: the person picks the server. fixed: it was set when the app was built.
+        self.mode = mode
         self.path = config_dir() / "settings.json"
         try:
             saved = json.loads(self.path.read_text("utf-8"))
@@ -42,6 +44,7 @@ class Config:
         os.replace(tmp, self.path)
 
     def forget_account(self) -> None:
-        self.set(home_url="", outside_url="", cert=None, token="", sync_on=False, sync_folder="", photos_on=False, photo_folders=[])
+        """The address of the server is kept."""
+        self.set(outside_url="", token="", user="", sync_on=False, sync_folder="", photos_on=False, photo_folders=[])
         for name in ("sync.json", "photos.json"):
             (self.path.parent / name).unlink(missing_ok=True)

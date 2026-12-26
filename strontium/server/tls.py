@@ -7,9 +7,7 @@ its own. The desktop app remembers it at first contact and refuses any other.
 from __future__ import annotations
 
 import datetime
-import hashlib
 import os
-import ssl
 from pathlib import Path
 
 from cryptography import x509
@@ -46,9 +44,3 @@ def ensure_certificate(data: Path) -> tuple[Path, Path]:
         f.write(pem)
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return cert_path, key_path
-
-
-def fingerprint(pem: str) -> str:
-    """The first 16 bytes of the certificate's SHA-256, easy to compare by eye."""
-    raw = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()[:32]
-    return " ".join(raw[i : i + 4] for i in range(0, 32, 4))

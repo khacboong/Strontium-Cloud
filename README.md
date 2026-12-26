@@ -8,6 +8,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 
 - [Set it up](#set-it-up)
 - [Open it on other devices](#open-it-on-other-devices)
+- [Build the client app](#build-the-client-app)
 - [Invite people and share](#invite-people-and-share)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
@@ -41,9 +42,9 @@ Do this once, on the computer that will store the files. It has to be on when yo
    - **no** uses the Python it found and installs the packages there.
 
    Some Pythons, such as Homebrew's, don't allow packages to be added, so then it only offers a new one. It remembers your answer. To change it later, run `./start.sh --choose-python` (Windows: `start.bat --choose-python`). Installing takes a few minutes.
-4. Choose **Set up here** and create the owner account. If Windows asks about the firewall, allow **private networks**.
+4. Name your server, for example *Bond Local Cloud*, and create the owner account. People see this name when they connect. You can change it later under **Manage this cloud > General**. If Windows asks about the firewall, allow **private networks**.
 
-That's it. Drop some files into the window. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
+That's it. This computer is now the server, at `localhost`, and there is only this one cloud: the app here always opens it. Drop some files into the window. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
 
 Optional: install [LibreOffice](https://www.libreoffice.org/download/) on the same computer. Office previews then look like the real document. Without it you get a simpler view.
 
@@ -94,14 +95,44 @@ Find your link in the account menu at the top right: **Copy link to this cloud**
 | Anywhere, with Funnel on | the `https://` address Funnel shows |
 
 - **Browser:** open the link and sign in.
-- **Desktop app:** run `start.bat` or `./start.sh` on that computer and paste the same link. Clouds on your home network are also listed by themselves.
+- **Desktop app:** [build the client](#build-the-client-app) and copy it to that computer. Without building, download this project there and run `./start.sh client` (Windows: `start.bat client`).
 - **Phone:** choose **Connect a phone** in the account menu and scan the code. It works once, and signs the phone in without typing a password.
 
-**On the home network, the browser warns about the certificate the first time.** Nobody issues certificates for home addresses, so your cloud makes its own. You can compare it with the fingerprint under **Manage this cloud > General**, then continue. The desktop app remembers the certificate and refuses any other. Funnel addresses don't show this warning, and neither does `localhost`.
+**On the home network, the browser warns about the certificate the first time.** Nobody issues certificates for home addresses, so your cloud makes its own. You can compare it with the fingerprint under **Manage this cloud > General**, then continue. The desktop app remembers the certificate and refuses any other, and a client with a locked address has it built in. Funnel addresses don't show this warning, and neither does `localhost`.
+
+## Build the client app
+
+The client is the desktop app for everyone else. It has no server inside and doesn't need Python.
+
+1. Start the server, so that it can be checked.
+2. Open a second terminal in the project folder and run `./start.sh build` (Windows: `start.bat build`).
+3. Answer two questions: **may people change the server address**, and **what is the address**. It contacts the server, shows its name and asks if that's the right one.
+
+The finished app is in the `dist` folder. What it does the first time depends on your answers:
+
+| Your answers | The first start |
+| --- | --- |
+| An address, and changing is allowed | Shows the server's name and asks **Is this the right server?** *Yes* saves it. *No* lets people paste another address, which is checked the same way. |
+| `none` as the address | Asks for the address first, then shows the name and asks. |
+| An address, and changing is not allowed | Connects by itself. The app has no way to change it, so a new address means building it again. |
+
+After that it connects by itself. If changing is allowed, **Change server** is in the account menu and on the sign-in page.
+
+**Which address?**
+
+- `localhost` always means *the computer the app runs on*. Such a client only works on the server's own computer, which is fine for trying it out.
+- A home network address such as `https://192.168.1.20:8765` works on your Wi-Fi. Reserve it in your router, or it may change.
+- A Tailscale [Funnel](#reach-it-from-anywhere-with-funnel) address works everywhere and stays the same.
+
+The app is built for the system you build it on: build on Windows for Windows, and on a Mac for Macs with the same kind of chip. It isn't signed, so macOS and Windows warn the first time. On a Mac, open **System Settings > Privacy & Security** and press **Open Anyway**.
+
+Without questions: `./start.sh build --address https://192.168.1.20:8765 --no-change --yes`
+
+Locking the address keeps people from changing it by accident or in the app. It can't stop someone who takes the program apart on their own computer. What protects your files is that everyone has to sign in.
 
 ## Invite people and share
 
-**Invite:** account menu > **Manage this cloud > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app. Under **People** you can change limits, reset passwords and turn accounts off.
+**Invite:** account menu > **Manage this cloud > Invites**. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. Under **People** you can change limits, reset passwords and turn accounts off.
 
 **Share a file or folder:** right-click > **Share**.
 
@@ -177,6 +208,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 
 | Problem | What helps |
 | --- | --- |
+| A client says it isn't the server it was set to use | The server was set up again and has a new certificate. Choose **Change server** and check it again, or build a client with a locked address again. |
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
 | "Port 8765 is already in use" | It is already running. Look in the tray. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
@@ -190,15 +222,16 @@ Files are stored under their checksums, not their names, so restore the whole fo
 - **No phone app.** Phones use the website, and a WebDAV app for automatic backup.
 - **Live editing is for text, Markdown and code.** Word, Excel and PowerPoint files open as previews. To change one, edit it in a synced folder.
 - Search looks inside text and Office files, but not inside PDFs or pictures.
-- The desktop app is started from the project folder. There is no installer yet.
-- Tested automatically on macOS. The tests also passed on Linux and Windows on 26 December 2026, but they don't run there for later changes. **Not tested yet:** the Windows start script, the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
+- On the server's computer, the app is started from the project folder. The client is a normal app, but has no installer and doesn't update itself.
+- Tested automatically on macOS. The tests also passed on Linux and Windows on 26 December 2026, but they don't run there for later changes. **Not tested yet:** the Windows start script and building the client on Windows, the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
 
 ## For developers
 
 ```sh
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[desktop,dev]"
+pip install -e ".[desktop,build,dev]"
 pytest -n auto
+python tests/check_build.py   # builds the client and starts it
 ruff check .
 ```
 

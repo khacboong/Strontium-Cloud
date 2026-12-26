@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import mimetypes
 import os
@@ -16,6 +15,8 @@ import zipfile
 import zlib
 from collections.abc import Iterator
 from pathlib import Path
+
+from strontium.common import TEXT_EXT, file_sha256, is_text_name
 
 from .db import Database, new_id, now
 
@@ -38,13 +39,6 @@ for _ext, _type in {
     ".yml": "text/plain", ".toml": "text/plain", ".csv": "text/csv", ".js": "text/javascript",
 }.items():  # fmt: skip
     mimetypes.add_type(_type, _ext)
-
-TEXT_EXT = set(
-    "txt md markdown rst log csv tsv json jsonl xml html htm css scss js mjs jsx ts tsx py pyw ipynb java kt c h "
-    "cc cpp hpp cs go rs rb php swift lua luau sh bash zsh ps1 bat cmd sql yaml yml toml ini cfg conf env tex srt "
-    "vtt svg gitignore dockerfile makefile r pl dart vue svelte gradle properties".split()
-)
-
 
 class CloudError(Exception):
     """An error with a message that is meant for the person using the app."""
@@ -76,18 +70,6 @@ def name_key(name: str) -> str:
 
 def guess_mime(name: str) -> str:
     return mimetypes.guess_type(name)[0] or ("text/plain" if is_text_name(name) else "application/octet-stream")
-
-
-def is_text_name(name: str) -> bool:
-    return name.rsplit(".", 1)[-1].lower() in TEXT_EXT
-
-
-def file_sha256(path: Path) -> str:
-    with path.open("rb") as f:
-        digest = hashlib.sha256()
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def split_ext(name: str) -> tuple[str, str]:

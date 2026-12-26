@@ -13,10 +13,12 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from strontium.common import is_text_name
+
 from . import previews
 from .context import Cloud, User, authenticate, cloud_of, current_user, describe
 from .db import new_id, now
-from .files import ROLES, CloudError, clean_name, is_text_name, not_found
+from .files import ROLES, CloudError, clean_name, not_found
 
 router = APIRouter(prefix="/api")
 CHUNK = 8 * 1024 * 1024  # small enough for the request limits of every tunnel

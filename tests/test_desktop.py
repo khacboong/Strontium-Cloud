@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from conftest import PASSWORD, free_port  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLineEdit  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit  # noqa: E402
 
 from strontium.client.api import CloudClient  # noqa: E402
 from strontium.desktop import app as desktop_app  # noqa: E402
@@ -20,6 +20,8 @@ from strontium.desktop.config import Config  # noqa: E402
 from strontium.desktop.connect import split_link  # noqa: E402
 from strontium.desktop.files import natural  # noqa: E402
 from strontium.desktop.preview import Editor  # noqa: E402
+
+CLIENT = {"url": "", "cert": None, "fixed": False}
 
 
 def wait(check, seconds=20):
@@ -63,8 +65,8 @@ def start(qt, tmp_path, monkeypatch):
     monkeypatch.setenv("STRONTIUM_CONFIG", str(tmp_path / "settings"))
     running = []
 
-    def make(link=""):
-        desktop = desktop_app.Desktop(qt, link)
+    def make(link="", server=CLIENT):
+        desktop = desktop_app.Desktop(qt, link, server=server)
         running.append(desktop)
         desktop.start()
         return desktop
@@ -74,7 +76,8 @@ def start(qt, tmp_path, monkeypatch):
         desktop.quitting = True
         desktop.close_window()
         desktop.close_gate()
-        desktop.host.stop()
+        if desktop.host:
+            desktop.host.stop()
 
 
 @pytest.fixture
@@ -101,12 +104,28 @@ def test_links_are_understood():
     assert sorted(["b10", "b9", "A"], key=natural) == ["A", "b9", "b10"]
 
 
-def test_connect_with_the_browser_link_and_sign_in(start, server):
+def server_name(gate):
+    return wait(lambda: gate.findChild(QLabel, "server-name")).text()
+
+
+def test_first_start_asks_for_the_server_and_checks_its_name(start, server):
+    server.patch("/admin/settings", name="Bond Local Cloud")
     port = server.home_url.rsplit(":")[-1]
     desktop = start()
     gate = desktop.gate
-    wait(lambda: shown(gate, QLineEdit))[0].setText(f"http://localhost:{port}/")
-    press(gate, "Connect")
+    wait(lambda: shown(gate, QAbstractButton, "Next"))
+    fill(gate, server_address=f"localhost:{free_port()}")
+    press(gate, "Next")
+    wait(lambda: gate.error.isVisible())
+    assert "No cloud answered" in gate.error.text()
+    fill(gate, server_address=f"http://localhost:{port}/")
+    press(gate, "Next")
+    assert server_name(gate) == "Bond Local Cloud"
+    press(gate, "No, change it")
+    wait(lambda: shown(gate, QAbstractButton, "Next"))
+    assert Config()["home_url"] == ""  # nothing is kept without a yes
+    press(gate, "Next")
+    press(gate, "Yes")
     wait(lambda: shown(gate, QAbstractButton, "Sign in"))
     fill(gate, username="ada", password="not the password")
     press(gate, "Sign in")
@@ -117,24 +136,78 @@ def test_connect_with_the_browser_link_and_sign_in(start, server):
     wait(lambda: desktop.window)
     assert desktop.config["token"] and oct(desktop.config.path.stat().st_mode)[-3:] in ("600", "666")
     desktop.window.sign_out()
-    wait(lambda: desktop.gate)
-    assert desktop.window is None and Config()["token"] == ""
+    wait(lambda: desktop.gate and shown(desktop.gate, QAbstractButton, "Sign in"))  # the server is remembered
+    assert desktop.window is None and Config()["token"] == "" and Config()["home_url"]
+
+
+def test_server_from_the_build_is_shown_first(start, server):
+    server.patch("/admin/settings", name="Bond Local Cloud")
+    desktop = start("", {"url": server.home_url, "cert": None, "fixed": False})
+    assert server_name(desktop.gate) == "Bond Local Cloud"
+    press(desktop.gate, "No, change it")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Next"))
+    press(desktop.gate, "Next")
+    press(desktop.gate, "Yes")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Sign in"))
+    assert Config()["home_url"] == server.home_url
+
+
+def test_change_server_later(window, monkeypatch):
+    desktop, old = window.desktop, dict(window.config.values)
+    window.change_wanted.emit()
+    gate = wait(lambda: desktop.gate)
+    press(gate, "Cancel")
+    wait(lambda: desktop.window)
+    assert desktop.config["token"] == old["token"]
+
+    desktop.window.change_wanted.emit()
+    gate = wait(lambda: desktop.gate)
+    fill(gate, server_address=old["home_url"].replace("127.0.0.1", "localhost"))
+    press(gate, "Next")
+    server_name(gate)
+    assert Config()["token"] == old["token"]  # still nothing changed
+    press(gate, "Yes")
+    wait(lambda: shown(gate, QAbstractButton, "Sign in"))
+    assert "localhost" in Config()["home_url"] and Config()["token"] == ""
+
+
+def test_fixed_client_never_asks_and_accepts_no_other_server(start, server):
+    code = server.post("/admin/invites")["code"]
+    fixed = {"url": server.home_url, "cert": server.cert, "fixed": True}
+    Config().set(home_url="https://other.example", token="for the other one")
+    desktop = start(f"https://evil.example/#join={code}", fixed)
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Create account"))
+    assert Config()["home_url"] == server.home_url and Config()["token"] == ""
+    press(desktop.gate, "I already have an account")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Sign in"))
+    assert not shown(desktop.gate, QAbstractButton, "Change server")
+
+    from strontium.server.tls import ensure_certificate
+
+    other = ensure_certificate(desktop.config.path.parent)[0].read_text()
+    desktop = start("", {**fixed, "cert": other})
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Try again"))
+    assert "isn't the server" in " ".join(w.text() for w in shown(desktop.gate, QLabel))
+    assert not shown(desktop.gate, QAbstractButton, "Change server")
 
 
 def test_invite_link_and_pairing_link(start, server):
     code = server.post("/admin/invites")["code"]
     desktop = start(f"{server.home_url}/#join={code}")
+    press(desktop.gate, "Yes")
     wait(lambda: shown(desktop.gate, QAbstractButton, "Create account"))
     name = f"eve{time.time_ns() % 10**9}"
-    fill(desktop.gate, your_name="Eve", username=name, password=PASSWORD)
+    fill(desktop.gate, your_name="Eve", username=name, password=PASSWORD, invite_code_or_link=f"https://x.example/#join={code}")
     press(desktop.gate, "Create account")
     wait(lambda: desktop.window)
     assert desktop.window.me["username"] == name
 
     code = server.post("/me/pair")["path"]
+    Config().set(sync_on=True, sync_folder="/somewhere")  # Eve's, so it must not become Ada's
     other = start(server.home_url + code)
+    press(other.gate, "Yes")
     wait(lambda: other.window)
-    assert other.window.me["username"] == "ada"
+    assert other.window.me["username"] == "ada" and not Config()["sync_on"]
 
 
 def test_two_factor_sign_in(start, server):
@@ -147,6 +220,7 @@ def test_two_factor_sign_in(start, server):
     secret = person.post("/me/2fa/start", password=PASSWORD)["secret"]
     recovery = person.post("/me/2fa/confirm", code=pyotp.TOTP(secret).now())["recovery_codes"]
     desktop = start(server.home_url)
+    press(desktop.gate, "Yes")
     wait(lambda: shown(desktop.gate, QAbstractButton, "Sign in"))
     assert len(shown(desktop.gate, QLineEdit)) == 2
     fill(desktop.gate, username=name, password=PASSWORD)
@@ -279,14 +353,13 @@ def test_host_a_cloud_from_the_app(start, tmp_path, monkeypatch):
     port = free_port()
     monkeypatch.setattr(desktop_host, "PORT", port)
     monkeypatch.setattr(desktop_host, "ADDRESS", f"https://localhost:{port}")
-    monkeypatch.setattr(desktop_app, "ADDRESS", f"https://localhost:{port}")
-    desktop = start()
-    press(desktop.gate, "Set up here")
+    Config().set(home_url="https://other.example", token="for the other one")
+    desktop = start(server=None)
     wait(lambda: shown(desktop.gate, QAbstractButton, "Create owner account"), 30)
-    fill(desktop.gate, your_name="Ada", username="ada", password=PASSWORD)
+    fill(desktop.gate, name_of_your_server="Bond Local Cloud", your_name="Ada", username="ada", password=PASSWORD)
     press(desktop.gate, "Create owner account")
     wait(lambda: desktop.window)
-    assert desktop.window.me["role"] == "owner" and desktop.config["hosting"]
+    assert desktop.window.me["role"] == "owner" and desktop.window.me["cloud_name"] == "Bond Local Cloud"
     process = desktop.host.process
     desktop.close_window()
     desktop.host.stop()

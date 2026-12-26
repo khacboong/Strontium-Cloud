@@ -26,6 +26,7 @@ from strontium.client.sync import SyncFolder, SyncRunner
 
 from . import dialogs, theme
 from .config import Config, config_dir
+from .connect import bare_code
 from .details import Details
 from .files import NODE, FileModel, GridView, ListView
 from .mediaproxy import MediaProxy
@@ -75,6 +76,7 @@ def drop_menu(parent: QWidget, items: list, at: QPoint) -> None:
 class Window(QMainWindow):
     signed_out = Signal()
     theme_chosen = Signal(str)
+    change_wanted = Signal()  # another server
     quit_wanted = Signal()
     sync_changed = Signal()
     _sync_news = Signal(object, str, str, list)
@@ -320,7 +322,7 @@ class Window(QMainWindow):
             self.revision, self.me, self.drives = got["revision"], got["me"], got["drives"]
             self.folder, self.nodes = got["folder"], got["nodes"]
             self.side.opened |= opened
-            if not self.config["hosting"]:
+            if self.config.mode == "client":
                 self._learn_address()
             self.side.show_tree(self.drives, got["branches"], view)
             self._draw()
@@ -602,14 +604,15 @@ class Window(QMainWindow):
             ("globe", "Funnel", lambda: admin(3)) if owner else None, "-",
             ("home", "Open in the browser", lambda: QDesktopServices.openUrl(self.browser_link())),
             ("link", "Copy link to this cloud", lambda: (copy_text(me["link"]), self.toast("Link copied"))),
+            ("home", "Change server", self.change_wanted.emit) if self.config.mode == "client" else None,
             ("list", "Use light colors" if dark else "Use dark colors", lambda: self.theme_chosen.emit("light" if dark else "dark")), "-",
             ("logout", "Sign out", self.sign_out), ("close", "Quit", self.quit_wanted.emit),
         ]  # fmt: skip
         drop_menu(self, items, self.face.mapToGlobal(QPoint(-190, self.face.height() + 6)))
 
     def browser_link(self) -> str:
-        """On the home computer itself, plain localhost works without a certificate warning."""
-        if self.config["hosting"]:
+        """On the server's own computer, plain localhost works without a certificate warning."""
+        if "//localhost" in self.client.home_url:
             return self.client.home_url.replace("https://", "http://")
         return self.client.base
 
@@ -653,9 +656,9 @@ class Window(QMainWindow):
                 self.toast(f"You now have access to {node['name']}")
                 self.go(node["id"] if node["kind"] == "folder" else "shared")
 
-            run(self, lambda: self.client.post("/keys/redeem", code=key), ok, self.fail)
+            run(self, lambda: self.client.post("/keys/redeem", code=bare_code(key)), ok, self.fail)
 
-        use(code) if code else ask(self, "Enter a share key", "Key", use, ok="Get access")
+        use(code) if code else ask(self, "Enter a share key", "Key or link", use, ok="Get access")
 
     def dropped(self, ids: list[str], paths: list[Path], target: dict) -> None:
         target = target or self.folder
