@@ -36,7 +36,11 @@ Do this once, on the computer that will store the files. It has to be on when yo
    - **Windows:** double-click `start.bat`
    - **macOS and Linux:** open a terminal in the folder and run `./start.sh`
 
-   The first start downloads what it needs and takes a few minutes.
+   The first time, it shows the Python it found and asks **Create a new Python environment?**
+   - **yes** makes a new one in this folder, only for Strontium Cloud. Choose this if you're not sure.
+   - **no** uses the Python it found and installs the packages there.
+
+   Some Pythons, such as Homebrew's, don't allow packages to be added, so then it only offers a new one. It remembers your answer. To change it later, run `./start.sh --choose-python` (Windows: `start.bat --choose-python`). Installing takes a few minutes.
 4. Choose **Set up here** and create the owner account. If Windows asks about the firewall, allow **private networks**.
 
 That's it. Drop some files into the window. Closing the window keeps the cloud running in the tray, and **Quit** stops it.
@@ -64,6 +68,8 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 ```
+
+Without a terminal, for example when the system starts it, it doesn't ask and creates a new Python environment.
 
 Useful options: `--data FOLDER` (where files are stored), `--port`, `--funnel-port`, `--host 127.0.0.1` (hide it from the home network). `--help` lists all.
 
@@ -183,7 +189,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 - **Live editing is for text, Markdown and code.** Word, Excel and PowerPoint files open as previews. To change one, edit it in a synced folder.
 - Search looks inside text and Office files, but not inside PDFs or pictures.
 - The desktop app is started from the project folder. There is no installer yet.
-- Tested automatically on Linux, Windows and macOS. **Not tested yet:** the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
+- Tested automatically on macOS. The tests also passed on Linux and Windows on 26 December 2026, but they don't run there for later changes. **Not tested yet:** the Windows start script, the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
 
 ## For developers
 

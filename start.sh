@@ -1,23 +1,17 @@
 #!/bin/sh
-# Installs Strontium Cloud next to this file the first time, then starts it.
-#   ./start.sh            the desktop app
-#   ./start.sh server     only the server, for a computer without a screen
-set -e
-cd "$(dirname "$0")"
-mode=app
-if [ "$1" = server ]; then mode=server; shift; fi
+# Starts Strontium Cloud. The first time, it asks which Python to use and installs what it needs.
+#   ./start.sh                   the desktop app
+#   ./start.sh server            only the server, for a computer without a screen
+#   ./start.sh --choose-python   ask again which Python to use
+cd "$(dirname "$0")" || exit 1
 
-python=.venv/bin/python
-if [ ! -x "$python" ]; then
-  echo "Installing Strontium Cloud. This happens once and takes a few minutes."
-  python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "Install Python 3.10 or newer first: https://www.python.org/downloads/"; exit 1; }
-  python3 -m venv .venv || { rm -rf .venv; echo "On Debian and Ubuntu, run this first: sudo apt install python3-venv"; exit 1; }
-fi
-# Install again after an update, and add the desktop part when it's first needed.
-stamp=.venv/installed-$mode
-if [ ! -f "$stamp" ] || [ pyproject.toml -nt "$stamp" ]; then
-  if [ $mode = app ]; then "$python" -m pip install --quiet -e '.[desktop]'; else "$python" -m pip install --quiet -e .; fi
-  touch "$stamp"
-fi
-
-if [ $mode = app ]; then exec "$python" -m strontium "$@"; else exec "$python" -m strontium.server "$@"; fi
+# The active or first Python may be too old, as on a Mac, so look for others too.
+for python in python3 .venv/bin/python python3.14 python3.13 python3.12 python3.11 python3.10 \
+  /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+  if [ -z "$VIRTUAL_ENV" ] && [ "$python" = python3 ] && [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+    exec "$python" start.py "$@"
+  fi
+done
+echo "Install Python 3.10 or newer first: https://www.python.org/downloads/"
+exit 1
