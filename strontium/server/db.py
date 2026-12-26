@@ -206,8 +206,7 @@ class Database:
     def __init__(self, path: Path):
         self.path = path
         self._local = threading.local()
-        self._all: list[sqlite3.Connection] = []
-        self._lock = threading.Lock()
+        self.closed = threading.Event()
         fresh = not path.exists()
         self.conn.executescript(SCHEMA)
         if fresh and os.name == "posix":
@@ -217,14 +216,14 @@ class Database:
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
+            if self.closed.is_set():
+                raise sqlite3.ProgrammingError("The database is closed.")
             conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             self._local.conn = conn
-            with self._lock:
-                self._all.append(conn)
         return conn
 
     @contextmanager
@@ -257,10 +256,9 @@ class Database:
             c.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
     def close(self) -> None:
-        with self._lock:
-            for conn in self._all:
-                conn.close()
-            self._all.clear()
+        """Let go of every connection. SQLite crashes if one is closed while another thread
+        still uses it, so a busy connection closes by itself when that thread is done."""
+        self.closed.set()
         self._local = threading.local()
 
 

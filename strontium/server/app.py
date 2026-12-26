@@ -42,7 +42,10 @@ def create_app(cloud: Cloud) -> FastAPI:
         task = asyncio.create_task(daily())
         cloud.funnel.start()
         yield
+        cloud.files.stopping.set()
         task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task  # housekeeping may be in the middle of something
         await cloud.live.save_all()
         await run_in_threadpool(cloud.funnel.stop)
 

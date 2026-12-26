@@ -179,3 +179,30 @@ def test_range_requests(owner):
     v = owner.upload("v.mp4", bytes(range(100)))
     r = owner.client.get(f"/api/nodes/{v['id']}/content", headers={**owner.headers, "Range": "bytes=10-19"})
     assert r.status_code == 206 and r.content == bytes(range(10, 20))
+
+
+def test_closing_while_another_thread_reads(tmp_path):
+    """SQLite crashes the whole program if a connection is closed under a running query."""
+    import sqlite3
+    import threading
+
+    from strontium.server.context import Cloud
+
+    for i in range(20):
+        cloud = Cloud(tmp_path / str(i))
+        started = threading.Event()
+
+        def busy(db=cloud.db, started=started):
+            try:
+                for _ in range(100):
+                    db.all("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) SELECT * FROM n")
+                    started.set()
+            except sqlite3.ProgrammingError:
+                pass
+
+        thread = threading.Thread(target=busy)
+        thread.start()
+        started.wait(10)
+        cloud.close()
+        thread.join(10)
+        assert not thread.is_alive()

@@ -105,6 +105,7 @@ class Files:
             folder.mkdir(parents=True, exist_ok=True)
         self._finishing: set[str] = set()
         self._finish_lock = threading.Lock()
+        self.stopping = threading.Event()
 
     # ---- access -------------------------------------------------------------
 
@@ -550,6 +551,8 @@ class Files:
             if path.stem not in live and time.time() - path.stat().st_mtime > 86400:
                 path.unlink(missing_ok=True)
         for path in self.blobs.glob("*/*"):
+            if self.stopping.is_set():
+                return
             with self.db.tx():
                 self._drop_blobs([path.name])
 
