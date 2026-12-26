@@ -1,0 +1,617 @@
+// The browser version of Strontium Cloud.
+import { del, events, fitsInZip, get, patch, post, put, safeName, upload, zipFolder } from "./api.js";
+import { adminDialog, driveDialog, groupsPane, pairDialog, profileDialog, shareDialog } from "./dialogs.js";
+import { nodeUrls, openPreview } from "./preview.js";
+import {
+  ask, attempt, avatar, button, confirm, dialog, el, field, fullDate, icon, iconButton, menu, size, toast, typeIcon, typeOf, when,
+} from "./ui.js";
+
+const PAGES = { shared: ["people", "Shared with me"], recent: ["clock", "Recent"], starred: ["star", "Starred"], photos: ["photo", "Photos"], trash: ["trash", "Trash"] };
+const CAN = { viewer: 1, commenter: 2, editor: 3, manager: 4 };
+const can = (node, role) => CAN[node.role] >= CAN[role];
+const deviceName = () => {
+  const ua = navigator.userAgent, find = (list) => list.find(([test]) => test.test(ua))?.[1] || "";
+  const browser = find([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]) || "Browser";
+  const system = find([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac/, "Mac"], [/Linux/, "Linux"]]);
+  return system ? `${browser} on ${system}` : browser;
+};
+const remember = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch { /* private mode */ } return null; };
+
+let me, drives = [], view = { page: "folder" }, nodes = [], folder = null, picked = new Set(), anchor = null, revision = null;
+let sort = { key: "name", down: false }, asGrid = remember("view") === "grid", showDetails = false, clip = null, preview = null;
+const open = new Set(), branches = new Map(); // folders open in the tree, and what is inside them
+let ui = {};
+
+// ---- signing in --------------------------------------------------------------
+
+const gate = (title, inner, submit) => {
+  const error = el("p", { class: "error small", role: "alert" });
+  const form = el("form", { onsubmit: async (e) => { e.preventDefault(); const b = form.querySelector(".primary"); b.disabled = true; await attempt(submit, error); b.disabled = false; } },
+    el("img", { src: "/web/logo.svg", alt: "" }), el("h1", {}, title), ...inner.slice(0, -1), error, inner.at(-1));
+  document.body.replaceChildren(el("main", { class: "gate" }, form));
+  form.querySelector("input")?.focus();
+};
+const submitButton = (label) => el("button", { class: "btn primary" }, label);
+const input = (props) => el("input", { required: true, autocapitalize: "none", ...props });
+
+function signIn(name) {
+  const user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "current-password" });
+  const code = el("input", { autocomplete: "one-time-code" }), codeField = field("Two-factor code", code, "From your authenticator app, or a recovery code.");
+
+  codeField.style.display = "none";
+  gate(`Sign in to ${name}`, [field("Username", user), field("Password", password), codeField,
+    el("div", { class: "col tight" }, submitButton("Sign in"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("") }, "I have an invite code"))],
+  async () => {
+    try { await post("/login", { username: user.value, password: password.value, code: code.value, device: deviceName() }); } catch (e) {
+      if (e.code !== "need_code") throw e;
+      codeField.style.display = "";
+      code.focus();
+      throw new Error("Enter the code from your authenticator app.");
+    }
+    start();
+  });
+}
+function joinPage(invite) {
+  const code = input({ value: invite }), name = input({ autocomplete: "name", autocapitalize: "words" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
+  gate("Join this cloud", [field("Invite code", code), field("Your name", name), field("Username", user), field("Password", password, "At least 10 characters"),
+    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => { location.hash = ""; start(); } }, "I already have an account"))],
+  async () => { await post("/join", { invite: code.value, display_name: name.value, username: user.value, password: password.value, device: deviceName() }); location.hash = ""; start(); });
+}
+function setupPage() {
+  const cloud = input({ value: "Strontium Cloud" }), name = input({ autocomplete: "name" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
+  const local = ["localhost", "127.0.0.1"].includes(location.hostname), code = el("input", { required: !local });
+  gate("Set up your cloud", [field("Name of your cloud", cloud), field("Your name", name), field("Username", user), field("Password", password, "At least 10 characters. You are the owner, so choose a strong one."),
+    !local && field("Setup code", code, "Shown in the server window on the home computer."), submitButton("Create owner account")].filter(Boolean),
+  async () => { await post("/setup", { cloud_name: cloud.value, display_name: name.value, username: user.value, password: password.value, setup_code: code.value, device: deviceName() }); start(); });
+}
+
+async function start() {
+  const wanted = /^#(join|pair)=(.+)$/.exec(location.hash);
+  try {
+    const info = await get("/info");
+    document.title = info.name;
+    if (info.needs_setup) { setupPage(); return; }
+    if (wanted?.[1] === "pair") {
+      history.replaceState(null, "", "/"); // the code works once and shouldn't stay in the history
+      await post("/pair", { code: decodeURIComponent(wanted[2]), device: deviceName() });
+    }
+    if (wanted?.[1] === "join") { joinPage(decodeURIComponent(wanted[2])); return; }
+    try { me = await get("/me"); } catch (e) { if (e.code === "signed_out") { signIn(info.name); return; } throw e; }
+    frame();
+    open.add(me.root_id);
+    await loadDrives();
+    addEventListener("hashchange", route);
+    await route();
+    revision = (await get("/revision")).revision;
+  } catch (e) {
+    gate("Can't open your cloud", [el("p", {}, e.message), el("button", { class: "btn primary" }, "Try again")], start);
+  }
+}
+events.addEventListener("signed_out", () => { if (me) { me = null; preview?.close(); start(); } });
+
+setInterval(async () => {
+  if (!me || document.hidden) return;
+  const now = await get("/revision").catch(() => null);
+  if (now && now.revision !== revision) { revision = now.revision; await refresh(true); }
+}, 6000);
+
+// ---- frame -------------------------------------------------------------------
+
+function frame() {
+  const search = el("input", { type: "search", placeholder: "Search in Strontium Cloud", "aria-label": "Search" });
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { if (search.value.trim()) location.hash = `#/search/${encodeURIComponent(search.value.trim())}`; }, 300); });
+  ui = { search, side: el("nav", { class: "side", "aria-label": "Folders" }), files: el("section", { class: "files" }), details: el("aside", { class: "details" }), me: el("span") };
+  ui.main = el("main", { class: "main" }, ui.files);
+  document.body.replaceChildren(el("div", { class: "app" },
+    el("header", { class: "top" }, iconButton("menu", "Menu", () => ui.side.classList.toggle("open"), "only-small"),
+      el("div", { class: "brand" }, el("img", { src: "/web/logo.svg", alt: "" }), el("span", { class: "cut" }, me.cloud_name)),
+      el("div", { class: "search" }, icon("search"), search), el("span", { class: "grow" }), ui.me),
+    ui.side, el("div", { class: "shade", onclick: () => ui.side.classList.remove("open") }), ui.main));
+  drawMe();
+  const over = (e) => e.dataTransfer?.types.includes("Files") && folder && can(folder, "editor");
+  let zone = null, inside = 0;
+  const hide = () => { zone?.remove(); zone = null; inside = 0; };
+  ui.main.addEventListener("dragenter", (e) => { if (!over(e)) return; inside++; if (!zone) ui.files.append(zone = el("div", { class: "dropzone" }, `Drop to upload to ${folder.name}`)); });
+  ui.main.addEventListener("dragleave", () => { if (zone && --inside <= 0) hide(); });
+  ui.main.addEventListener("dragover", (e) => { if (over(e)) e.preventDefault(); });
+  ui.main.addEventListener("drop", (e) => { if (over(e)) { e.preventDefault(); hide(); dropUpload(e.dataTransfer, folder.id); } });
+}
+function drawMe() {
+  const face = avatar(me, "button", { onclick: (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    menu(r.right - 220, r.bottom + 8, [
+      ["share", "Your account", () => profileDialog(me, reloadMe)], ["lock", "Security", () => profileDialog(me, reloadMe, 1)], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))],
+      me.role === "owner" ? ["gear", "Manage this cloud", () => adminDialog(me, reloadMe)] : ["people", "Groups", () => groupsDialog()],
+      me.role === "owner" && ["globe", "Funnel", () => adminDialog(me, reloadMe, 3)], "-", ["logout", "Sign out", async () => { await attempt(() => post("/logout")); me = null; location.hash = ""; start(); }],
+    ]);
+  }, "aria-label": "Your account" });
+  ui.me.replaceChildren(face);
+}
+function groupsDialog() {
+  const box = el("div", { class: "col" }), draw = async () => { box.replaceChildren(...(await groupsPane(me)(draw)).flat(3).filter(Boolean)); };
+  attempt(draw);
+  dialog("Groups", box);
+}
+async function reloadMe() { me = await get("/me"); drawMe(); drawSide(); }
+async function loadDrives() { drives = await get("/drives"); }
+
+// ---- side: tree and pages --------------------------------------------------------
+
+function drawSide() {
+  const scroll = ui.side.scrollTop;
+  const rows = [el("button", { class: "btn new", onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); newMenu(r.left, r.bottom + 6); } }, icon("plus"), "New")];
+  const branch = (node, depth, iconName) => {
+    const isOpen = open.has(node.id), on = view.page === "folder" && folder?.id === node.id;
+    const row = el("div", { class: `nav ${on ? "on" : ""}`, tabindex: 0, role: "treeitem", "aria-expanded": isOpen, onclick: () => go(node.id), oncontextmenu: (e) => node.parent_id && itemMenu(e, node),
+      onkeydown: (e) => { if (e.key === "Enter") go(node.id); if (e.key === "ArrowRight" && !isOpen) twist(node.id); if (e.key === "ArrowLeft" && isOpen) twist(node.id); } },
+    el("button", { class: `twist ${isOpen ? "open" : ""}`, tabindex: -1, "aria-label": isOpen ? "Close" : "Open", onclick: (e) => { e.stopPropagation(); twist(node.id); } }, icon("chevron")),
+    iconName ? icon(iconName) : typeIcon({ ...node, kind: "folder" }), el("span", { class: "cut" }, node.name));
+    row.style.paddingLeft = `${4 + depth * 14}px`;
+    if (node.parent_id) dragSource(row, node);
+    dropTarget(row, node);
+    rows.push(row);
+    if (isOpen) for (const child of branches.get(node.id) || []) branch(child, depth + 1);
+  };
+  const roots = drives.map((d) => ({ id: d.root_id, name: d.name, kind: "folder", role: d.role, drive: d }));
+  roots.filter((r) => r.drive.kind === "personal").forEach((r) => branch(r, 0, "drive"));
+  roots.filter((r) => r.drive.kind === "shared").forEach((r) => branch(r, 0, "shared-drive"));
+  rows.push(el("div", { class: "gap" }));
+  for (const [id, [iconName, label]] of Object.entries(PAGES)) {
+    const row = el("button", { class: `nav ${view.page === id ? "on" : ""}`, onclick: () => { location.hash = `#/${id}`; } }, el("span", { class: "twist" }), icon(iconName), label);
+    if (id === "trash") {
+      row.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("strontium/nodes")) { e.preventDefault(); row.classList.add("drop"); } });
+      row.addEventListener("dragleave", () => row.classList.remove("drop"));
+      row.addEventListener("drop", (e) => { row.classList.remove("drop"); trash(JSON.parse(e.dataTransfer.getData("strontium/nodes"))); });
+    }
+    rows.push(row);
+  }
+  const share = me.quota ? Math.min(100, (100 * me.used) / me.quota) : 0, fill = el("i", { class: share > 95 ? "full" : "" });
+  fill.style.width = `${share}%`;
+  rows.push(el("div", { class: "storage" }, me.quota !== null && el("div", { class: "meter" }, fill), el("span", { class: "muted small" }, me.quota === null ? `${size(me.used)} used` : `${size(me.used)} of ${size(me.quota)} used`)));
+  ui.side.replaceChildren(...rows);
+  ui.side.scrollTop = scroll;
+}
+async function twist(id) {
+  if (open.has(id)) open.delete(id); else { open.add(id); await loadBranch(id); }
+  drawSide();
+}
+const loadBranch = async (id) => branches.set(id, (await get(`/nodes/${id}/children`).catch(() => [])).filter((n) => n.kind === "folder"));
+const go = (id) => { location.hash = `#/folder/${id}`; ui.side.classList.remove("open"); };
+
+function newMenu(x, y) {
+  const target = folder && can(folder, "editor") ? folder : { id: me.root_id, name: "My Drive" };
+  menu(x, y, [
+    ["folder-plus", "New folder", async () => { const name = await ask("New folder", "Name", "Untitled folder", "Create"); if (name) await change(() => post("/folders", { parent_id: target.id, name })); }],
+    ["doc", "New text document", async () => {
+      const name = await ask("New text document", "Name", "Untitled.md", "Create");
+      if (name) await change(async () => { const node = await post("/files", { parent_id: target.id, name: name.includes(".") ? name : `${name}.md` }); await refresh(); openFile(nodes.find((n) => n.id === node.id) || node); });
+    }], "-",
+    ["upload", "Upload files", () => pickFiles(target.id)], ["folder-up", "Upload a folder", () => pickFiles(target.id, true)], ["photo", "Back up photos", () => backupPhotos()], "-",
+    ["key", "Enter a share key", () => redeem()], me.role === "owner" && ["shared-drive", "New shared drive", async () => {
+      const name = await ask("New shared drive", "Name", "", "Create");
+      if (name) await change(async () => { const d = await post("/drives", { name }); await loadDrives(); go(d.root_id); });
+    }],
+  ]);
+}
+async function redeem(code = "") {
+  const text = code || await ask("Enter a share key", "Key", "", "Get access");
+  if (text) await attempt(async () => { const node = await post("/keys/redeem", { code: text }); toast(`You now have access to ${node.name}`); await refresh(); node.kind === "folder" ? go(node.id) : (location.hash = "#/shared"); });
+}
+
+// ---- pages ---------------------------------------------------------------------
+
+async function route() {
+  if (!me) return;
+  const [, page, id] = /^#\/(\w+)\/?(.*)$/.exec(location.hash) || [];
+  const key = /^#key=(.+)$/.exec(location.hash);
+  if (key) { location.hash = ""; redeem(decodeURIComponent(key[1])); return; }
+  view = PAGES[page] ? { page } : page === "search" ? { page, query: decodeURIComponent(id) } : { page: "folder", id: id || me.root_id };
+  if (page !== "search" && ui.search !== document.activeElement) ui.search.value = "";
+  picked.clear();
+  anchor = null;
+  if (view.page === "recent" || view.page === "trash") sort = { key: "", down: false }; else if (!sort.key) sort = { key: "name", down: false };
+  ui.files.replaceChildren(el("div", { class: "bar" }));
+  await refresh();
+}
+async function refresh(quiet = false) {
+  const wanted = view;
+  try {
+    let list, here = null;
+    if (view.page === "folder") [here, list] = await Promise.all([get(`/nodes/${view.id}`), get(`/nodes/${view.id}/children`)]);
+    else list = await get(view.page === "search" ? `/search?q=${encodeURIComponent(view.query)}` : `/${view.page}`);
+    if (wanted !== view) return; // the person went somewhere else in the meantime
+    folder = here;
+    nodes = list;
+    if (folder && !quiet) for (const p of folder.path.slice(0, -1)) open.add(p.id);
+    await Promise.all([loadDrives(), ...[...open].map(loadBranch), get("/me").then((m) => { me = m; })]);
+    picked = new Set([...picked].filter((id) => nodes.some((n) => n.id === id)));
+    drawSide();
+    drawFiles();
+    drawDetails();
+  } catch (e) {
+    if (e.code === "signed_out") return;
+    if (quiet) return;
+    if (e.code === "not_found" && view.id !== me.root_id) { toast(e.message); location.hash = ""; return; }
+    ui.files.replaceChildren(el("div", { class: "empty" }, icon("drive"), el("p", {}, e.message), button("Try again", () => refresh())));
+  }
+}
+/** Runs a change, shows errors, and brings the page up to date. */
+async function change(work, done) {
+  const ok = await attempt(async () => { await work(); return true; });
+  if (ok && done) toast(...[done].flat());
+  await refresh(true);
+}
+
+const sorted = () => {
+  if (!sort.key || view.page === "photos") return nodes;
+  const value = { name: (n) => n.name, modified: (n) => n.modified_at, size: (n) => (n.kind === "folder" ? -1 : n.size), by: (n) => n.modified_by }[sort.key];
+  const by = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+  return [...nodes].sort((a, b) => (b.kind === "folder") - (a.kind === "folder") || (sort.down ? -1 : 1) * (typeof value(a) === "string" ? by(value(a), value(b)) : value(a) - value(b)) || by(a.name, b.name));
+};
+const selection = () => nodes.filter((n) => picked.has(n.id));
+
+function drawFiles() {
+  const list = sorted(), old = ui.files.querySelector(".scroll"), top = old?.scrollTop || 0;
+  let title;
+  if (folder) {
+    title = folder.path.flatMap((p, i) => {
+      const crumb = el("button", { class: "crumb cut", onclick: () => go(p.id) }, p.name);
+      dropTarget(crumb, { ...p, kind: "folder", role: folder.role });
+      return [i > 0 && icon("chevron"), crumb];
+    });
+    const drive = drives.find((d) => d.root_id === folder.id && d.kind === "shared");
+    if (drive) title.push(iconButton("people", "Members", () => driveDialog(drive, me, () => refresh(true))));
+  } else title = el("h1", { class: "crumb cut" }, view.page === "search" ? `Results for “${view.query}”` : PAGES[view.page][1]);
+  const gridNow = asGrid || view.page === "photos";
+  ui.picked = el("div", { class: "picked" });
+  const bar = el("div", { class: "bar" }, el("div", { class: "crumbs" }, title), ui.picked,
+    view.page === "trash" && nodes.length > 0 && button("Empty trash", async () => {
+      if (await confirm("Empty the trash?", "Everything in the trash of My Drive is deleted for good. This can't be undone.", "Delete for good")) await change(() => post("/trash/empty"), "Trash emptied");
+    }, "danger"),
+    view.page === "photos" && button("Back up photos", backupPhotos, "", "upload"),
+    view.page === "shared" && button("Enter a key", () => redeem(), "", "key"),
+    view.page !== "photos" && iconButton(asGrid ? "list" : "grid", asGrid ? "Show as list" : "Show as grid", () => { asGrid = !asGrid; remember("view", asGrid ? "grid" : "list"); drawFiles(); }),
+    iconButton("info", "Details", () => { showDetails = !showDetails; drawFiles(); drawDetails(); }, showDetails ? "on" : ""));
+  const scroll = el("div", { class: `scroll ${gridNow ? "grid" : ""} ${view.page === "photos" ? "photos" : ""}`, tabindex: -1, onclick: (e) => { if (e.target === scroll) { picked.clear(); mark(); } },
+    oncontextmenu: (e) => { if (e.target === scroll && folder && can(folder, "editor")) { e.preventDefault(); newMenu(e.clientX, e.clientY); } } });
+  if (!list.length) scroll.append(emptyNote());
+  else if (!gridNow) {
+    const head = (key, label) => el("button", { type: "button", onclick: () => { sort = { key, down: sort.key === key ? !sort.down : key !== "name" }; drawFiles(); } }, label, sort.key === key && icon(sort.down ? "down" : "chevron"));
+    scroll.append(el("div", { class: "head" }, head("name", "Name"), head("by", view.page === "shared" ? "Shared by" : "Changed by"), head("modified", "Changed"), head("size", "Size"), el("span")), ...list.map((n) => fileItem(n)));
+  } else if (view.page === "photos") scroll.append(...photoGroups(list));
+  else {
+    const part = (label, items) => (items.length ? [el("h3", {}, label), el("div", { class: "cards" }, items.map((n) => fileItem(n, true)))] : []);
+    scroll.append(...part("Folders", list.filter((n) => n.kind === "folder")), ...part("Files", list.filter((n) => n.kind === "file")));
+  }
+  ui.files.replaceChildren(bar, scroll);
+  scroll.scrollTop = top;
+  mark();
+}
+function photoGroups(list) {
+  const groups = new Map();
+  for (const n of list) {
+    const label = new Date(n.modified_at * 1000).toLocaleDateString([], { month: "long", year: "numeric" });
+    groups.set(label, [...(groups.get(label) || []), n]);
+  }
+  return [...groups].flatMap(([label, items]) => [el("h3", {}, label), el("div", { class: "cards" }, items.map((n) => fileItem(n, true)))]);
+}
+function emptyNote() {
+  const text = {
+    folder: ["folder", "This folder is empty", folder && can(folder, "editor") ? "Drop files here, or use New to add something." : ""], shared: ["people", "Nothing is shared with you yet", "When someone shares a file or gives you a key, it shows up here."],
+    recent: ["clock", "No recent files", ""], starred: ["star", "Nothing starred", "Star the files and folders you use most."], photos: ["photo", "No photos yet", "Back up photos from this device, or let your phone do it on its own with an app password."],
+    trash: ["trash", "The trash is empty", "Deleted items stay here for 30 days."], search: ["search", "Nothing found", "Search looks at names and at the words inside text and Office files."],
+  }[view.page];
+  return el("div", { class: "empty" }, icon(text[0]), el("h2", {}, text[1]), el("p", { class: "muted" }, text[2]));
+}
+function fileItem(n, card = false) {
+  const more = iconButton("more", `Actions for ${n.name}`, (e) => { e.stopPropagation(); pick(n, {}); itemMenu(e, n); });
+  const name = el("div", { class: "name" }, typeIcon(n), el("span", { class: "cut grow" }, n.name), n.shared && n.kind === "file" && icon("people", "mark"), n.starred && icon("star-on", "mark"), card && more);
+  const props = {
+    class: "item", tabindex: 0, data: { id: n.id }, "aria-label": n.name, onclick: (e) => { e.stopPropagation(); matchMedia("(pointer: coarse)").matches && !picked.size ? openNode(n) : pick(n, e); },
+    ondblclick: () => openNode(n), oncontextmenu: (e) => { if (!picked.has(n.id)) pick(n, {}); itemMenu(e, n); },
+  };
+  let item;
+  if (card) {
+    const cover = el("div", { class: "thumb" }, typeOf(n) === "photo" ? el("img", { src: nodeUrls(n).thumb, alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(typeIcon(n)) }) : typeIcon(n));
+    item = el("div", props, name, (n.kind === "file" || view.page === "photos") && cover);
+  } else {
+    item = el("div", props, name, el("span", { class: "muted cut wide-only" }, n.shared_by || n.modified_by), el("span", { class: "muted wide-only", title: fullDate(n.modified_at) }, when(view.page === "trash" ? n.trashed_at : n.modified_at)), el("span", { class: "muted num wide-only" }, n.kind === "file" ? size(n.size) : ""), more);
+  }
+  if (view.page !== "trash") { dragSource(item, n); if (n.kind === "folder") dropTarget(item, n); }
+  return item;
+}
+
+function pick(n, e) {
+  if (e.shiftKey && anchor) {
+    const ids = [...ui.files.querySelectorAll(".item")].map((i) => i.dataset.id), [a, b] = [ids.indexOf(anchor), ids.indexOf(n.id)].sort((x, y) => x - y);
+    picked = new Set(ids.slice(a, b + 1));
+  } else if (e.ctrlKey || e.metaKey) { picked.has(n.id) ? picked.delete(n.id) : picked.add(n.id); anchor = n.id; } else { picked = new Set([n.id]); anchor = n.id; }
+  mark();
+}
+function mark() {
+  for (const item of ui.files.querySelectorAll(".item")) item.classList.toggle("on", picked.has(item.dataset.id));
+  const some = selection();
+  // Sits in the bar, so selecting something never moves the list under the pointer.
+  ui.picked.hidden = !some.length;
+  ui.picked.replaceChildren(...(some.length ? [iconButton("close", "Clear selection", () => { picked.clear(); mark(); }), el("span", { class: "num wide-only" }, `${some.length} selected`),
+    ...actionsFor(some).filter((a) => a !== "-" && a && ["Share", "Download", "Move", "Move to trash", "Restore", "Delete for good"].includes(a[1])).map(([i, l, run]) => iconButton(i, l, run))] : []));
+  drawDetails();
+}
+
+// ---- actions ---------------------------------------------------------------------
+
+function actionsFor(some) {
+  const n = some[0], single = some.length === 1, edit = some.every((x) => can(x, "editor"));
+  if (view.page === "trash") {
+    return [["restore", "Restore", () => change(async () => { for (const x of some) await post(`/nodes/${x.id}/restore`); }, "Restored")],
+      ["trash", "Delete for good", async () => { if (await confirm("Delete for good?", `${single ? `“${n.name}”` : `${some.length} items`} can't be brought back after this.`, "Delete for good")) await change(async () => { for (const x of some) await del(`/nodes/${x.id}?forever=true`); }); }]];
+  }
+  return [
+    single && [n.kind === "folder" ? "folder" : "file", "Open", () => openNode(n)], single && can(n, "manager") && n.parent_id && ["share", "Share", () => shareDialog(n, me, () => refresh(true))],
+    ["download", "Download", () => downloadNodes(some)], "-",
+    single && edit && ["edit", "Rename", () => rename(n)], edit && ["move", "Move", () => moveDialog(some)], single && ["copy", "Make a copy", () => change(() => post(`/nodes/${n.id}/copy`, { parent_id: can(n, "editor") && folder && can(folder, "editor") ? folder.id : me.root_id }), "Copied")],
+    ["star", n.starred ? "Remove star" : "Add star", () => change(async () => { for (const x of some) await put(`/nodes/${x.id}/star`, { on: !n.starred }); })],
+    single && ["info", "Details", () => { showDetails = true; drawFiles(); drawDetails(); }], single && view.page !== "folder" && n.parent_id && ["folder", "Show in folder", () => go(n.parent_id)], "-",
+    edit && ["trash", "Move to trash", () => trash(some.map((x) => x.id))],
+  ];
+}
+function itemMenu(e, n) {
+  e.preventDefault();
+  e.stopPropagation();
+  const some = picked.has(n.id) ? selection() : [n];
+  const r = e.currentTarget?.getBoundingClientRect?.();
+  menu(e.clientX || r.left, e.clientY || r.bottom, actionsFor(some.length ? some : [n]));
+}
+async function rename(n) { const name = await ask("Rename", "Name", n.name, "Rename"); if (name && name !== n.name) await change(() => patch(`/nodes/${n.id}`, { name })); }
+const trash = (ids) => change(async () => { for (const id of ids) await del(`/nodes/${id}`); }, [ids.length === 1 ? "Moved to the trash" : `${ids.length} items moved to the trash`, "Undo", () => change(async () => { for (const id of ids) await post(`/nodes/${id}/restore`); })]);
+const move = (ids, target) => change(async () => { for (const id of ids) if (id !== target.id) await patch(`/nodes/${id}`, { parent_id: target.id }); }, `Moved to ${target.name}`);
+function downloadNodes(some) {
+  const href = some.length === 1 ? nodeUrls(some[0]).download : `/api/zip?ids=${some.map((n) => n.id).join(",")}`;
+  const a = el("a", { href, download: "" });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+function moveDialog(some) {
+  let target = null;
+  const tree = el("div", { class: "col tight" }), expanded = new Set(), ok = button("Move here", () => { box.close(); move(some.map((n) => n.id), target); }, "primary");
+  ok.disabled = true;
+  const draw = async () => {
+    const rows = [];
+    const add = async (n, depth, iconName) => {
+      const row = el("button", { class: `nav ${target?.id === n.id ? "on" : ""}`, type: "button", onclick: () => { target = n; ok.disabled = false; expanded.has(n.id) ? expanded.delete(n.id) : expanded.add(n.id); draw(); } },
+        el("span", { class: `twist ${expanded.has(n.id) ? "open" : ""}` }, icon("chevron")), icon(iconName || "folder"), el("span", { class: "cut" }, n.name));
+      row.style.paddingLeft = `${4 + depth * 16}px`;
+      rows.push(row);
+      if (expanded.has(n.id)) for (const c of (await get(`/nodes/${n.id}/children`)).filter((c) => c.kind === "folder" && !some.some((s) => s.id === c.id))) await add(c, depth + 1);
+    };
+    for (const d of drives.filter((d) => CAN[d.role] >= 3)) await add({ id: d.root_id, name: d.name }, 0, d.kind === "personal" ? "drive" : "shared-drive");
+    tree.replaceChildren(...rows);
+  };
+  attempt(draw);
+  const box = dialog(some.length === 1 ? `Move “${some[0].name}”` : `Move ${some.length} items`, tree, { footer: [button("Cancel", () => box.close()), ok] });
+}
+function openNode(n) { if (view.page === "trash") { toast("Restore it from the trash to open it."); return; } n.kind === "folder" ? go(n.id) : openFile(n); }
+function openFile(n) {
+  const files = sorted().filter((x) => x.kind === "file");
+  preview = openPreview(files.includes(n) ? files : [n], n, {
+    urls: nodeUrls, live: true, onclose: () => { preview = null; refresh(true); },
+    actions: (node, close) => [can(node, "manager") && iconButton("share", "Share", () => shareDialog(node, me)), iconButton("info", "Comments and details", () => { close(); picked = new Set([node.id]); showDetails = true; drawFiles(); drawDetails(); })].filter(Boolean),
+  });
+}
+
+function dragSource(row, n) {
+  if (!can(n, "editor")) return;
+  row.draggable = true;
+  row.addEventListener("dragstart", (e) => {
+    const ids = picked.has(n.id) ? [...picked] : [n.id];
+    e.dataTransfer.setData("strontium/nodes", JSON.stringify(ids));
+    e.dataTransfer.effectAllowed = "move";
+  });
+}
+function dropTarget(row, target) {
+  if (!can(target, "editor")) return;
+  const wants = (e) => e.dataTransfer.types.includes("strontium/nodes") || e.dataTransfer.types.includes("Files");
+  row.addEventListener("dragover", (e) => { if (wants(e)) { e.preventDefault(); e.stopPropagation(); row.classList.add("drop"); } });
+  row.addEventListener("dragleave", () => row.classList.remove("drop"));
+  row.addEventListener("drop", (e) => {
+    if (!wants(e)) return;
+    e.preventDefault();
+    row.classList.remove("drop");
+    document.querySelector(".dropzone")?.remove();
+    const ids = e.dataTransfer.getData("strontium/nodes");
+    if (ids) { e.stopPropagation(); move(JSON.parse(ids), target); } else { e.stopPropagation(); dropUpload(e.dataTransfer, target.id); }
+  });
+}
+addEventListener("keydown", (e) => {
+  if (!me || preview || document.querySelector("dialog[open], .menu") || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const some = selection(), items = [...ui.files.querySelectorAll(".item")], at = items.findIndex((i) => i === document.activeElement);
+  const command = e.ctrlKey || e.metaKey;
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length && ui.files.contains(document.activeElement)) {
+    e.preventDefault();
+    const next = items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+    next.focus();
+    pick(nodes.find((n) => n.id === next.dataset.id), e.shiftKey ? e : {});
+  } else if (e.key === "Enter" && at >= 0) openNode(nodes.find((n) => n.id === items[at].dataset.id));
+  else if (e.key === "Delete" && some.length && view.page !== "trash" && some.every((n) => can(n, "editor"))) trash(some.map((n) => n.id));
+  else if (e.key === "F2" && some.length === 1 && can(some[0], "editor")) rename(some[0]);
+  else if (command && e.key === "a") { e.preventDefault(); picked = new Set(nodes.map((n) => n.id)); mark(); } else if (command && (e.key === "x" || e.key === "c") && some.length) { clip = { ids: some.map((n) => n.id), cut: e.key === "x" }; toast(e.key === "x" ? "Cut" : "Copied"); } else if (command && e.key === "v" && clip && folder) {
+    const { ids, cut } = clip;
+    if (cut) { clip = null; move(ids, folder); } else change(async () => { for (const id of ids) await post(`/nodes/${id}/copy`, { parent_id: folder.id }); }, "Pasted");
+  } else if (e.key === "/") { e.preventDefault(); ui.search.focus(); } else if (e.key === "Escape") { picked.clear(); mark(); }
+});
+
+// ---- details ----------------------------------------------------------------------
+
+let detailTab = "Details";
+function drawDetails() {
+  if (!showDetails) { ui.details.remove(); return; }
+  if (!ui.details.isConnected) ui.main.append(ui.details);
+  const n = selection()[0] || folder;
+  const key = n ? `${n.id} ${n.version} ${n.modified_at} ${n.name} ${detailTab} ${revision}` : "";
+  if (ui.details.dataset.key === key) return;
+  ui.details.dataset.key = key;
+  if (!n) { ui.details.replaceChildren(el("header", {}, el("h2", { class: "grow" }, "Details"), iconButton("close", "Close", closeDetails)), el("div", { class: "body muted" }, "Select a file or folder to see its details.")); return; }
+  const body = el("div", { class: "body col" });
+  const names = n.kind === "file" ? ["Details", "Comments", "Versions", "Activity"] : ["Details", "Comments", "Activity"];
+  if (!names.includes(detailTab)) detailTab = "Details";
+  ui.details.replaceChildren(el("header", {}, typeIcon(n), el("h2", { class: "grow cut" }, n.name), iconButton("close", "Close", closeDetails)),
+    el("div", { class: "tabs" }, names.map((t) => el("button", { type: "button", class: t === detailTab ? "on" : "", onclick: () => { detailTab = t; drawDetails(); } }, t))), body);
+  attempt(async () => {
+    if (n.trashed_at) { body.append(el("p", { class: "muted" }, "This item is in the trash.")); return; }
+    const parts = await { Details: facts, Comments: comments, Versions: versions, Activity: activity }[detailTab](n);
+    body.replaceChildren(...parts.flat(3).filter(Boolean));
+  });
+}
+const closeDetails = () => { showDetails = false; drawFiles(); drawDetails(); };
+const again = () => { ui.details.dataset.key = ""; drawDetails(); };
+async function facts(n) {
+  const full = n.path ? n : await get(`/nodes/${n.id}`), row = (label, value) => value && [el("dt", {}, label), el("dd", {}, value)];
+  return [
+    typeOf(n) === "photo" && el("div", { class: "thumb" }, el("img", { src: nodeUrls(n).thumb, alt: "" })),
+    el("dl", { class: "facts" }, row("Kind", n.kind === "folder" ? "Folder" : n.mime), row("Size", n.kind === "file" && size(n.size)), row("Location", full.path.slice(0, -1).map((p) => p.name).join(" / ")),
+      row("Changed", `${fullDate(n.modified_at)}${n.modified_by ? ` by ${n.modified_by}` : ""}`), row("Created", `${fullDate(n.created_at)}${n.created_by ? ` by ${n.created_by}` : ""}`), row("Your access", { viewer: "Can view", commenter: "Can comment", editor: "Can edit", manager: "Full access" }[n.role]), row("SHA-256", n.sha256)),
+    can(n, "manager") && n.parent_id && button("Share", () => shareDialog(n, me, () => refresh(true)), "", "share"),
+  ];
+}
+async function comments(n) {
+  const list = await get(`/nodes/${n.id}/comments`), text = el("textarea", { rows: 3, placeholder: "Write a comment", "aria-label": "Comment" });
+  return [
+    list.map((c) => el("div", { class: "said" }, avatar({ display_name: c.by }), el("div", { class: "grow" }, el("div", { class: "row" }, el("strong", {}, c.by || "Deleted account"), el("span", { class: "muted small grow" }, when(c.created_at)),
+      (c.mine || can(n, "manager")) && iconButton("trash", "Delete comment", () => attempt(async () => { await del(`/nodes/${n.id}/comments/${c.id}`); again(); }))), el("p", {}, c.body)))),
+    !list.length && el("p", { class: "muted" }, "No comments yet."),
+    can(n, "commenter") && [text, button("Comment", () => attempt(async () => { if (text.value.trim()) { await post(`/nodes/${n.id}/comments`, { body: text.value }); again(); } }), "primary")],
+  ];
+}
+async function versions(n) {
+  return (await get(`/nodes/${n.id}/versions`)).map((v) => el("div", { class: "row" }, el("div", { class: "grow" }, el("div", {}, fullDate(v.created_at)), el("div", { class: "muted small" }, [v.number === n.version && "Current version", v.by, size(v.size), v.note].filter(Boolean).join(", "))),
+    el("a", { class: "iconbtn", href: `/api/nodes/${n.id}/content?version=${v.number}&download=true`, download: "", title: "Download this version", "aria-label": "Download this version" }, icon("download")),
+    can(n, "editor") && v.number !== n.version && iconButton("restore", "Restore this version", () => change(() => post(`/nodes/${n.id}/versions/${v.number}/restore`), "Version restored"))));
+}
+async function activity(n) {
+  return (await get(`/nodes/${n.id}/activity`)).map((a) => el("div", {}, el("strong", {}, a.by || "Someone"), ` ${a.action} ${a.detail}`, el("div", { class: "muted small" }, fullDate(a.at))));
+}
+
+// ---- uploads ------------------------------------------------------------------------
+
+const transfers = [];
+let active = 0;
+function drawTransfers() {
+  ui.transfers?.remove();
+  if (!transfers.length) return;
+  const busy = transfers.filter((t) => t.state === "busy" || t.state === "waiting").length;
+  ui.transfers = el("section", { class: "transfers", "aria-label": "Uploads" }, el("header", {}, el("span", { class: "grow" }, busy ? `Uploading ${busy} of ${transfers.length}` : "Uploads finished"), !busy && iconButton("close", "Close", () => { transfers.length = 0; drawTransfers(); })),
+    el("ul", {}, transfers.map((t) => {
+      const fill = el("i"), text = el("span", { class: `small ${t.state === "error" ? "error" : "muted"}` });
+      t.draw = () => { fill.style.width = `${Math.round(t.part * 100)}%`; text.textContent = t.state === "busy" ? t.step : { waiting: "Waiting", done: "Done and checked", error: t.message }[t.state]; };
+      t.draw();
+      return el("li", {}, el("span", { class: "cut" }, t.name), ["busy", "waiting"].includes(t.state) ? iconButton("close", `Cancel ${t.name}`, () => { t.stop.abort(); if (t.state === "waiting") { transfers.splice(transfers.indexOf(t), 1); drawTransfers(); } }) : icon(t.state === "done" ? "check" : "info", t.state === "error" ? "error" : ""),
+        t.state !== "done" && el("div", { class: "meter" }, fill), text);
+    })));
+  document.body.append(ui.transfers);
+}
+function queue(name, work) {
+  transfers.push({ name, work, state: "waiting", part: 0, step: "Uploading", stop: new AbortController() });
+  drawTransfers();
+  pump();
+}
+async function pump() {
+  while (active < 3) {
+    const t = transfers.find((x) => x.state === "waiting");
+    if (!t) return;
+    active++;
+    t.state = "busy";
+    drawTransfers();
+    (async () => {
+      try { await t.work(t, (part, step) => { t.part = part; if (step) t.step = step; t.draw?.(); }); t.state = "done"; } catch (e) {
+        t.state = "error";
+        t.message = e.name === "AbortError" ? "Cancelled" : e.message;
+      }
+      active--;
+      drawTransfers();
+      if (!transfers.some((x) => x.state === "waiting") && !active) { await refresh(true); }
+      pump();
+    })();
+  }
+}
+addEventListener("beforeunload", (e) => { if (active) e.preventDefault(); });
+
+function uploadFile(file, parent, options = {}) {
+  queue(file.name, (t, progress) => upload(file, { parent_id: parent, name: safeName(file.name), modified_at: Math.max(0, file.lastModified / 1000), ...options }, progress, t.stop.signal));
+}
+/** Zip, send, and let the server unpack. Folders too large for a plain ZIP go file by file. */
+function uploadFolder(name, files, folders, parent) {
+  queue(name, async (t, progress) => {
+    if (fitsInZip(files, folders)) {
+      const zip = await zipFolder(files, folders, (p) => progress(p * 0.3, "Packing"), t.stop.signal);
+      await upload(zip, { parent_id: parent, name: safeName(name), unpack: true }, (p) => progress(0.3 + p * 0.7, p < 1 ? "Uploading" : "Unpacking on the server"), t.stop.signal);
+      return;
+    }
+    const made = new Map([["", (await post("/folders", { parent_id: parent, name: safeName(name), exist_ok: true })).id]]);
+    const folderFor = async (path) => {
+      if (!made.has(path)) { const cut = path.lastIndexOf("/"); made.set(path, (await post("/folders", { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), exist_ok: true })).id); }
+      return made.get(path);
+    };
+    for (const f of folders) await folderFor(f);
+    const total = files.reduce((n, f) => n + f.file.size, 0) || 1;
+    let done = 0;
+    for (const { path, file } of files) {
+      const cut = path.lastIndexOf("/");
+      await upload(file, { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), modified_at: file.lastModified / 1000 }, (p) => progress((done + p * file.size) / total), t.stop.signal);
+      done += file.size;
+    }
+  });
+}
+function pickFiles(parent, asFolder = false) {
+  const chooser = el("input", { type: "file", multiple: true });
+  if (asFolder) chooser.webkitdirectory = true;
+  chooser.addEventListener("change", () => {
+    const files = [...chooser.files];
+    if (!asFolder) { files.forEach((f) => uploadFile(f, parent)); return; }
+    if (files.length) uploadFolder(files[0].webkitRelativePath.split("/")[0], files.map((file) => ({ file, path: file.webkitRelativePath.split("/").slice(1).map(safeName).join("/") })), [], parent);
+  });
+  chooser.click();
+}
+async function dropUpload(data, parent) {
+  const entries = [...data.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean); // must be read before the first await
+  for (const entry of entries) {
+    if (entry.isFile) { entry.file((f) => uploadFile(f, parent)); continue; }
+    const files = [], folders = [];
+    const walk = async (dir, prefix) => {
+      const reader = dir.createReader();
+      for (;;) {
+        const batch = await new Promise((ok, no) => reader.readEntries(ok, no));
+        if (!batch.length) break;
+        for (const item of batch) {
+          const path = prefix + safeName(item.name);
+          if (item.isDirectory) { folders.push(path); await walk(item, path + "/"); } else files.push({ path, file: await new Promise((ok, no) => item.file(ok, no)) });
+        }
+      }
+    };
+    await attempt(async () => { await walk(entry, ""); uploadFolder(entry.name, files, folders, parent); });
+  }
+}
+function backupPhotos() {
+  const chooser = el("input", { type: "file", multiple: true, accept: "image/*,video/*" });
+  chooser.addEventListener("change", () => attempt(async () => {
+    const files = [...chooser.files], months = new Map();
+    let skipped = 0;
+    const make = async (parent, name) => (await post("/folders", { parent_id: parent, name, exist_ok: true })).id;
+    const root = await make(me.root_id, "Photos");
+    for (const file of files) {
+      const taken = new Date(file.lastModified), key = `${taken.getFullYear()}/${String(taken.getMonth() + 1).padStart(2, "0")}`;
+      if (!months.has(key)) {
+        const id = await make(await make(root, key.slice(0, 4)), key.slice(5));
+        months.set(key, { id, known: new Set((await get(`/nodes/${id}/children`)).map((n) => `${n.name} ${n.size}`)) });
+      }
+      const month = months.get(key);
+      if (month.known.has(`${safeName(file.name)} ${file.size}`)) { skipped++; continue; }
+      uploadFile(file, month.id, { on_conflict: "rename" });
+    }
+    if (skipped) toast(`${skipped} photos were already backed up`);
+  }));
+  chooser.click();
+}
+
+start();

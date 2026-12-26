@@ -1,0 +1,97 @@
+import hashlib
+import io
+
+import pytest
+from starlette.testclient import TestClient
+
+from strontium.server.app import Gate, create_app
+from strontium.server.context import Cloud
+
+PASSWORD = "correct horse battery"
+
+
+class Api:
+    """A signed-in person, talking to the server like the desktop app does."""
+
+    def __init__(self, client, token=""):
+        self.client, self.token = client, token
+        self.headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+    def __call__(self, method, path, expect=200, **kwargs):
+        headers = {**self.headers, **kwargs.pop("headers", {})}
+        response = self.client.request(method, "/api" + path, headers=headers, **kwargs)
+        assert response.status_code == expect, f"{method} {path}: {response.status_code} {response.text[:300]}"
+        return response.json() if "json" in response.headers.get("content-type", "") else response.content
+
+    @property
+    def me(self):
+        return self("GET", "/me")
+
+    @property
+    def root(self):
+        return self.me["root_id"]
+
+    def upload(self, name, data, parent=None, expect=200, sha=None, **body):
+        if "node_id" not in body:
+            body["parent_id"] = parent or self.root
+        up = self("POST", "/uploads", json={"name": name, "size": len(data), **body})
+        if data:
+            self("PUT", f"/uploads/{up['id']}?offset=0", content=data)
+        digest = sha or hashlib.sha256(data).hexdigest()
+        return self("POST", f"/uploads/{up['id']}/finish", expect, json={"sha256": digest})
+
+    def names(self, node_id=None):
+        return [n["name"] for n in self("GET", f"/nodes/{node_id or self.root}/children")]
+
+
+@pytest.fixture
+def cloud(tmp_path):
+    cloud = Cloud(tmp_path / "data")
+    yield cloud
+    cloud.close()
+
+
+@pytest.fixture
+def home(cloud):
+    """The home network port."""
+    with TestClient(Gate(create_app(cloud), cloud, False), base_url="https://home", client=("192.168.1.5", 1)) as client:
+        client.app_cloud = cloud
+        yield client
+
+
+@pytest.fixture
+def outside(cloud, home):
+    """The Funnel port, as a tunnel program would reach it."""
+    return TestClient(Gate(home.app.app, cloud, True), base_url="https://outside", client=("127.0.0.1", 1))
+
+
+@pytest.fixture
+def owner(cloud, home):
+    body = {"username": "ada", "password": PASSWORD, "display_name": "Ada", "setup_code": cloud.setup_code}
+    return Api(home, home.post("/api/setup", json=body).json()["token"])
+
+
+@pytest.fixture
+def join(home, owner):
+    def make(username):
+        code = owner("POST", "/admin/invites", json={})["code"]
+        body = {"invite": code.lower(), "username": username, "password": PASSWORD, "display_name": username.title()}
+        response = home.post("/api/join", json=body)
+        assert response.status_code == 200, response.text
+        return Api(home, response.json()["token"])
+
+    return make
+
+
+@pytest.fixture
+def bob(join):
+    return join("bob")
+
+
+@pytest.fixture
+def png():
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (800, 600), "teal").save(out, "PNG")
+    return out.getvalue()

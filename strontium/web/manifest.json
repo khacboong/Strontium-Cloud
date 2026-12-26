@@ -1,0 +1,3 @@
+{"name": "Strontium Cloud", "short_name": "Strontium", "start_url": "/", "display": "standalone",
+ "background_color": "#f6f8fc", "theme_color": "#2563eb",
+ "icons": [{"src": "/web/logo.svg", "sizes": "any", "type": "image/svg+xml"}]}

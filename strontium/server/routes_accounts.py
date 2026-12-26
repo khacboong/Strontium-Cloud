@@ -1,0 +1,575 @@
+"""Signing in, profiles, and everything the owner manages."""
+
+from __future__ import annotations
+
+import io
+import re
+import sqlite3
+import time
+
+import pyotp
+import qrcode
+from fastapi import APIRouter, Body, Depends, File, Request, Response, UploadFile
+from PIL import Image, ImageOps
+from pydantic import BaseModel, Field
+
+from strontium import __version__
+
+from . import security
+from .context import (
+    COOKIE,
+    SESSION_DAYS,
+    Cloud,
+    User,
+    client_ip,
+    cloud_of,
+    current_user,
+    need_open,
+    owner_only,
+    via_funnel,
+)  # fmt: skip
+from .db import new_id, now
+from .files import CloudError, not_found
+
+router = APIRouter(prefix="/api")
+WEAK = {"password", "passwort", "strontium", "qwertyuiop", "1234567890", "0123456789", "iloveyou12", "letmein123"}
+
+
+def check_password_rules(password: str, username: str = "") -> None:
+    if len(password) < 10:
+        raise CloudError(400, "Use a password with at least 10 characters.", "weak_password")
+    low = password.lower()
+    if low in WEAK or len(set(low)) < 5 or (username and low.startswith(username.lower()) and len(low) < len(username) + 6):
+        raise CloudError(400, "That password is too easy to guess.", "weak_password")
+    if len(password) > 1000:
+        raise CloudError(400, "That password is too long.", "weak_password")
+
+
+def create_user(cloud: Cloud, username: str, password: str, display_name: str, role: str, quota: int | None) -> str:
+    username = username.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}", username):
+        raise CloudError(400, "Usernames have 2 to 32 letters, digits, dots, dashes or underscores.", "bad_username")
+    check_password_rules(password, username)
+    password_hash = security.hash_password(password)
+    with cloud.db.tx() as c:
+        user_id = new_id()
+        try:
+            c.execute(
+                "INSERT INTO users(id,username,display_name,password_hash,role,created_at) VALUES (?,?,?,?,?,?)",
+                (user_id, username, display_name.strip()[:80] or username, password_hash, role, now()),
+            )
+        except sqlite3.IntegrityError as e:
+            raise CloudError(409, "That username is taken.", "exists") from e
+        cloud.files.create_drive("My Drive", "personal", user_id, quota)
+    return user_id
+
+
+def start_session(
+    cloud: Cloud, user_id: str, device: str, trusted: bool, kind: str = "login", token: str | None = None
+) -> str:
+    token = token or security.new_token()
+    expires = now() + SESSION_DAYS * 86400 if kind == "login" else None
+    with cloud.db.tx() as c:
+        c.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)",
+            (new_id(), security.digest(token), user_id, kind, device.strip()[:80] or "Unknown device", trusted, now(), now(), expires),
+        )
+    return token
+
+
+def signed_in(request: Request, response: Response, token: str) -> dict:
+    """Browsers get an HttpOnly cookie, so page scripts never see the token."""
+    if request.headers.get("x-strontium") == "1":
+        response.set_cookie(
+            COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict",
+            secure=via_funnel(request) or request.url.scheme == "https",
+        )  # fmt: skip
+        return {"ok": True}
+    return {"token": token}
+
+
+def profile(cloud: Cloud, user_id: str) -> dict:
+    u = cloud.db.one("SELECT * FROM users WHERE id=?", user_id)
+    drive = cloud.db.one("SELECT * FROM drives WHERE owner_id=? AND kind='personal'", user_id)
+    return {
+        "id": u["id"], "username": u["username"], "display_name": u["display_name"], "role": u["role"],
+        "disabled": bool(u["disabled"]), "two_factor": bool(u["totp_on"]), "has_avatar": u["avatar"] is not None,
+        "created_at": u["created_at"], "drive_id": drive["id"], "root_id": cloud.files.root_of(drive["id"]),
+        "quota": drive["quota"], "used": cloud.files.drive_used(drive["id"]),
+    }  # fmt: skip
+
+
+# ---- signing in -------------------------------------------------------------
+
+
+@router.get("/info")
+def info(request: Request) -> dict:
+    cloud = cloud_of(request)
+    return {
+        "app": "strontium-cloud", "version": __version__, "name": cloud.db.get_setting("name", "Strontium Cloud"),
+        "needs_setup": cloud.db.one("SELECT 1 FROM users LIMIT 1") is None,
+    }  # fmt: skip
+
+
+class SetupBody(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    cloud_name: str = "Strontium Cloud"
+    device: str = ""
+    setup_code: str = ""
+
+
+@router.post("/setup")
+def setup(body: SetupBody, request: Request, response: Response) -> dict:
+    """Create the owner account. Works once, on the home computer or with the printed setup code."""
+    cloud = cloud_of(request)
+    if via_funnel(request):
+        raise CloudError(403, "Set up the cloud from home first.", "home_only")
+    ip = client_ip(request)
+    cloud.throttle_check(f"guess {ip}")
+    if ip not in ("127.0.0.1", "::1") and security.clean_code(body.setup_code) != cloud.setup_code:
+        cloud.throttle.fail(f"guess {ip}")
+        raise CloudError(403, "Enter the setup code shown on the home computer.", "setup_code")
+    with cloud.db.tx():
+        if cloud.db.one("SELECT 1 FROM users LIMIT 1"):
+            raise CloudError(409, "This cloud is already set up.", "exists")
+        user_id = create_user(cloud, body.username, body.password, body.display_name, "owner", None)
+        cloud.db.set_setting("name", body.cloud_name.strip()[:60] or "Strontium Cloud")
+    return signed_in(request, response, start_session(cloud, user_id, body.device, True))
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str = Field(max_length=1000)
+    code: str = ""
+    device: str = ""
+
+
+@router.post("/login")
+def login(body: LoginBody, request: Request, response: Response) -> dict:
+    need_open(request)
+    cloud = cloud_of(request)
+    ip, name = client_ip(request), body.username.strip().lower()[:80]
+    pair = f"login {ip} {name}"
+    cloud.throttle_check(pair)
+    if cloud.wide_throttle.blocked(f"login {ip}", f"login {name}"):
+        cloud.throttle_check(f"login {ip}", f"login {name}")
+
+    def wrong(message: str, code: str) -> CloudError:
+        cloud.throttle.fail(pair)
+        cloud.wide_throttle.fail(f"login {ip}", f"login {name}")
+        return CloudError(401, message, code)
+
+    user = cloud.db.one("SELECT * FROM users WHERE username=?", name)
+    if not security.verify_password(user["password_hash"] if user else None, body.password):
+        raise wrong("Wrong username or password.", "wrong_login")
+    if user["disabled"]:
+        raise CloudError(403, "The owner has turned off this account.", "disabled")
+    if user["totp_on"]:
+        if not body.code.strip():
+            raise CloudError(401, "Enter the code from your authenticator app.", "need_code")
+        if not check_second_factor(cloud, user["id"], body.code):
+            raise wrong("That code is wrong or was already used.", "wrong_code")
+    elif via_funnel(request) and cloud.db.get_setting("outside_needs_2fa", False):
+        raise CloudError(403, "Turn on two-factor login from home before signing in from outside.", "need_2fa")
+    cloud.throttle.clear(pair)
+    trusted = not via_funnel(request)
+    return signed_in(request, response, start_session(cloud, user["id"], body.device, trusted))
+
+
+def check_second_factor(cloud: Cloud, user_id: str, code: str) -> bool:
+    with cloud.db.tx() as c:
+        user = cloud.db.one("SELECT * FROM users WHERE id=?", user_id)
+        step = security.check_totp(user["totp_secret"], code, user["totp_last"])
+        if step:
+            c.execute("UPDATE users SET totp_last=? WHERE id=?", (step, user_id))
+            return True
+        used = c.execute(
+            "DELETE FROM recovery_codes WHERE user_id=? AND code_hash=?",
+            (user_id, security.digest(security.clean_code(code))),
+        )
+        return used.rowcount > 0
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response, me: User = Depends(current_user)) -> dict:
+    with cloud_of(request).db.tx() as c:
+        c.execute("DELETE FROM sessions WHERE id=?", (me.session_id,))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+class JoinBody(BaseModel):
+    invite: str
+    username: str
+    password: str
+    display_name: str = ""
+    device: str = ""
+
+
+@router.post("/join")
+def join(body: JoinBody, request: Request, response: Response) -> dict:
+    need_open(request)
+    cloud, key = cloud_of(request), f"guess {client_ip(request)}"
+    cloud.throttle_check(key)
+    with cloud.db.tx() as c:
+        invite = cloud.db.one("SELECT * FROM invites WHERE code=?", security.clean_code(body.invite))
+        if invite is None or invite["uses"] >= invite["max_uses"] or (invite["expires_at"] or 1e18) < now():
+            cloud.throttle.fail(key)
+            raise CloudError(404, "That invite code is wrong, used up or expired.", "bad_invite")
+        user_id = create_user(cloud, body.username, body.password, body.display_name, "member", invite["quota"])
+        c.execute("UPDATE invites SET uses=uses+1 WHERE id=?", (invite["id"],))
+    return signed_in(request, response, start_session(cloud, user_id, body.device, not via_funnel(request)))
+
+
+@router.post("/me/pair")
+def make_pairing(request: Request, me: User = Depends(current_user)) -> dict:
+    """A one-time code that signs in another device of the same person for ten minutes."""
+    cloud, code = cloud_of(request), security.new_code(4)
+    with cloud.db.tx() as c:
+        c.execute("INSERT INTO pairings VALUES (?,?,?,?)", (security.digest(code), me.id, me.trusted, now() + 600))
+    return {"code": code, "path": f"/#pair={code}", "minutes": 10}
+
+
+@router.post("/pair")
+def pair(request: Request, response: Response, code: str = Body(embed=True), device: str = Body("", embed=True)) -> dict:
+    cloud, key = cloud_of(request), f"guess {client_ip(request)}"
+    cloud.throttle_check(key)
+    with cloud.db.tx() as c:
+        row = c.execute(
+            "DELETE FROM pairings WHERE code_hash=? AND expires_at>? RETURNING *",
+            (security.digest(security.clean_code(code)), now()),
+        ).fetchone()
+    if row is None or cloud.db.one("SELECT 1 FROM users WHERE id=? AND disabled=0", row["user_id"]) is None:
+        cloud.throttle.fail(key)
+        raise CloudError(404, "That code is wrong or expired. Make a new one.", "bad_code")
+    if not row["trusted"]:
+        need_open(request)
+    return signed_in(request, response, start_session(cloud, row["user_id"], device, bool(row["trusted"])))
+
+
+# ---- my account -------------------------------------------------------------
+
+
+@router.get("/me")
+def get_me(request: Request, me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    funnel = cloud.funnel
+    return {
+        **profile(cloud, me.id), "cloud_name": cloud.db.get_setting("name", "Strontium Cloud"),
+        "funnel_url": funnel.url, "funnel_access": funnel.access, "home_url": cloud.lan_url,
+        "link": funnel.url or cloud.lan_url or str(request.base_url).rstrip("/"),
+        "session_id": me.session_id,
+    }  # fmt: skip
+
+
+@router.patch("/me")
+def edit_me(request: Request, display_name: str = Body(embed=True, max_length=80), me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    if not display_name.strip():
+        raise CloudError(400, "Enter a name.", "bad_name")
+    with cloud.db.tx() as c:
+        c.execute("UPDATE users SET display_name=? WHERE id=?", (display_name.strip(), me.id))
+    return profile(cloud, me.id)
+
+
+@router.put("/me/avatar")
+def set_avatar(request: Request, file: UploadFile = File(), me: User = Depends(current_user)) -> dict:
+    try:
+        with Image.open(io.BytesIO(file.file.read(8_000_000))) as image:
+            image = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (256, 256))
+            out = io.BytesIO()
+            image.save(out, "JPEG", quality=85)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
+        raise CloudError(400, "That picture couldn't be read.", "bad_image") from e
+    with cloud_of(request).db.tx() as c:
+        c.execute("UPDATE users SET avatar=? WHERE id=?", (out.getvalue(), me.id))
+    return {"ok": True}
+
+
+@router.get("/users/{user_id}/avatar")
+def get_avatar(user_id: str, request: Request, me: User = Depends(current_user)) -> Response:
+    row = cloud_of(request).db.one("SELECT avatar FROM users WHERE id=?", user_id)
+    if row is None or row["avatar"] is None:
+        raise not_found()
+    return Response(row["avatar"], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+
+
+def recheck_password(cloud: Cloud, me: User, password: str) -> None:
+    key = f"recheck {me.id}"
+    cloud.throttle_check(key)
+    if not security.verify_password(me.row["password_hash"], password):
+        cloud.throttle.fail(key)
+        raise CloudError(403, "That isn't your current password.", "wrong_password")
+
+
+@router.post("/me/password")
+def change_password(
+    request: Request, old: str = Body(embed=True), new: str = Body(embed=True), me: User = Depends(current_user)
+) -> dict:
+    cloud = cloud_of(request)
+    recheck_password(cloud, me, old)
+    check_password_rules(new, me.row["username"])
+    hashed = security.hash_password(new)
+    with cloud.db.tx() as c:
+        c.execute("UPDATE users SET password_hash=? WHERE id=?", (hashed, me.id))
+        c.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (me.id, me.session_id))
+        c.execute("DELETE FROM pairings WHERE user_id=?", (me.id,))
+    return {"ok": True}
+
+
+@router.post("/me/2fa/start")
+def start_2fa(request: Request, password: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    recheck_password(cloud, me, password)
+    if me.row["totp_on"]:
+        raise CloudError(409, "Two-factor login is already on.", "exists")
+    secret = pyotp.random_base32()
+    with cloud.db.tx() as c:
+        c.execute("UPDATE users SET totp_secret=? WHERE id=?", (secret, me.id))
+    uri = pyotp.TOTP(secret).provisioning_uri(me.row["username"], issuer_name=cloud.db.get_setting("name", "Strontium Cloud"))
+    return {"secret": secret, "uri": uri}
+
+
+@router.post("/me/2fa/confirm")
+def confirm_2fa(request: Request, code: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    if me.row["totp_on"] or not me.row["totp_secret"]:
+        raise CloudError(409, "Start the setup again.", "bad_state")
+    step = security.check_totp(me.row["totp_secret"], code, 0)
+    if step is None:
+        raise CloudError(400, "That code is wrong. Check the clock on your phone and try again.", "wrong_code")
+    codes = [security.new_code() for _ in range(8)]
+    with cloud.db.tx() as c:
+        c.execute("UPDATE users SET totp_on=1, totp_last=? WHERE id=?", (step, me.id))
+        c.execute("DELETE FROM recovery_codes WHERE user_id=?", (me.id,))
+        c.executemany("INSERT INTO recovery_codes VALUES (?,?)", [(me.id, security.digest(code)) for code in codes])
+    return {"recovery_codes": codes}
+
+
+@router.post("/me/2fa/off")
+def stop_2fa(request: Request, password: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    recheck_password(cloud, me, password)
+    clear_2fa(cloud, me.id)
+    return {"ok": True}
+
+
+def clear_2fa(cloud: Cloud, user_id: str) -> None:
+    with cloud.db.tx() as c:
+        c.execute("UPDATE users SET totp_on=0, totp_secret=NULL, totp_last=0 WHERE id=?", (user_id,))
+        c.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
+
+
+@router.post("/qr")
+def qr(text: str = Body(embed=True, min_length=1, max_length=1000), me: User = Depends(current_user)) -> Response:
+    out = io.BytesIO()
+    qrcode.make(text, box_size=6, border=3).save(out, "PNG")
+    return Response(out.getvalue(), media_type="image/png")
+
+
+@router.get("/me/sessions")
+def list_sessions(request: Request, me: User = Depends(current_user)) -> list[dict]:
+    rows = cloud_of(request).db.all("SELECT * FROM sessions WHERE user_id=? ORDER BY seen_at DESC", me.id)
+    keys = ("id", "kind", "device", "trusted", "created_at", "seen_at")
+    return [{**{k: r[k] for k in keys}, "current": r["id"] == me.session_id} for r in rows]
+
+
+@router.delete("/me/sessions/{session_id}")
+def end_session(session_id: str, request: Request, me: User = Depends(current_user)) -> dict:
+    with cloud_of(request).db.tx() as c:
+        c.execute("DELETE FROM sessions WHERE id=? AND user_id=?", (session_id, me.id))
+    return {"ok": True}
+
+
+@router.post("/me/app-passwords")
+def make_app_password(request: Request, name: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+    """For WebDAV apps, which can't do two-factor login."""
+    cloud, token = cloud_of(request), security.new_code(6)
+    start_session(cloud, me.id, name, me.trusted, kind="app", token=token)
+    return {"username": me.row["username"], "password": token, "path": "/dav/"}
+
+
+# ---- people and groups --------------------------------------------------------
+
+
+@router.get("/people")
+def people(request: Request, me: User = Depends(current_user)) -> dict:
+    """Who files can be shared with."""
+    db = cloud_of(request).db
+    users = db.all("SELECT id, username, display_name, avatar IS NOT NULL AS has_avatar FROM users WHERE disabled=0 ORDER BY display_name")
+    return {"users": [{**dict(u), "has_avatar": bool(u["has_avatar"])} for u in users], "groups": list_groups(db)}
+
+
+def list_groups(db) -> list[dict]:
+    members = db.all("SELECT * FROM group_members")
+    return [
+        {"id": g["id"], "name": g["name"], "created_by": g["created_by"],
+         "members": [m["user_id"] for m in members if m["group_id"] == g["id"]]}
+        for g in db.all("SELECT * FROM groups ORDER BY name")
+    ]  # fmt: skip
+
+
+class GroupBody(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    members: list[str] = []
+
+
+def save_group(cloud: Cloud, me: User, group_id: str | None, body: GroupBody) -> dict:
+    with cloud.db.tx() as c:
+        try:
+            if group_id is None:
+                group_id = new_id()
+                c.execute("INSERT INTO groups VALUES (?,?,?)", (group_id, body.name.strip(), me.id))
+            else:
+                need_group(cloud, me, group_id)
+                c.execute("UPDATE groups SET name=? WHERE id=?", (body.name.strip(), group_id))
+            c.execute("DELETE FROM group_members WHERE group_id=?", (group_id,))
+            c.executemany("INSERT INTO group_members VALUES (?,?)", [(group_id, u) for u in set(body.members)])
+        except sqlite3.IntegrityError as e:
+            raise CloudError(409, "That group name is taken, or a member no longer exists.", "exists") from e
+    return {"id": group_id}
+
+
+def need_group(cloud: Cloud, me: User, group_id: str) -> None:
+    group = cloud.db.one("SELECT * FROM groups WHERE id=?", group_id)
+    if group is None:
+        raise not_found()
+    if not me.is_owner and group["created_by"] != me.id:
+        raise CloudError(403, "Only the person who made the group can change it.", "forbidden")
+
+
+@router.post("/groups")
+def create_group(body: GroupBody, request: Request, me: User = Depends(current_user)) -> dict:
+    return save_group(cloud_of(request), me, None, body)
+
+
+@router.put("/groups/{group_id}")
+def edit_group(group_id: str, body: GroupBody, request: Request, me: User = Depends(current_user)) -> dict:
+    return save_group(cloud_of(request), me, group_id, body)
+
+
+@router.delete("/groups/{group_id}")
+def delete_group(group_id: str, request: Request, me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    need_group(cloud, me, group_id)
+    with cloud.db.tx() as c:
+        c.execute("DELETE FROM groups WHERE id=?", (group_id,))
+    return {"ok": True}
+
+
+# ---- owner ------------------------------------------------------------------
+
+
+@router.get("/admin/users")
+def admin_users(request: Request, me: User = Depends(owner_only)) -> list[dict]:
+    cloud = cloud_of(request)
+    seen = {r["user_id"]: r["t"] for r in cloud.db.all("SELECT user_id, MAX(seen_at) AS t FROM sessions GROUP BY user_id")}
+    return [{**profile(cloud, u["id"]), "seen_at": seen.get(u["id"])} for u in cloud.db.all("SELECT id FROM users ORDER BY created_at")]
+
+
+class UserPatch(BaseModel):
+    quota: int | None = Field(None, ge=0)
+    set_quota: bool = False
+    disabled: bool | None = None
+    reset_password: bool = False
+    reset_2fa: bool = False
+
+
+@router.patch("/admin/users/{user_id}")
+def admin_edit_user(user_id: str, body: UserPatch, request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud = cloud_of(request)
+    if cloud.db.one("SELECT 1 FROM users WHERE id=?", user_id) is None:
+        raise not_found()
+    if user_id == me.id and (body.disabled or body.reset_password or body.reset_2fa):
+        raise CloudError(400, "Change your own account in your profile.", "own_account")
+    result: dict = {}
+    temporary = security.new_code(4) if body.reset_password else ""
+    hashed = security.hash_password(temporary) if temporary else ""
+    with cloud.db.tx() as c:
+        if body.set_quota:
+            c.execute("UPDATE drives SET quota=? WHERE owner_id=? AND kind='personal'", (body.quota, user_id))
+        if body.disabled is not None:
+            c.execute("UPDATE users SET disabled=? WHERE id=?", (body.disabled, user_id))
+        if temporary:
+            c.execute("UPDATE users SET password_hash=? WHERE id=?", (hashed, user_id))
+            result["temporary_password"] = temporary
+        if body.disabled or temporary:
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM pairings WHERE user_id=?", (user_id,))
+        if body.reset_2fa:
+            clear_2fa(cloud, user_id)
+    return result
+
+
+@router.delete("/admin/users/{user_id}")
+def admin_delete_user(user_id: str, request: Request, me: User = Depends(owner_only)) -> dict:
+    """Deletes the account and everything in its private drive."""
+    cloud = cloud_of(request)
+    if user_id == me.id:
+        raise CloudError(400, "The owner account can't be deleted.", "own_account")
+    with cloud.db.tx() as c:
+        for drive in cloud.db.all("SELECT id FROM drives WHERE owner_id=?", user_id):
+            cloud.files.delete_drive(drive["id"])
+        c.execute("DELETE FROM users WHERE id=?", (user_id,))
+    return {"ok": True}
+
+
+class InviteBody(BaseModel):
+    note: str = Field("", max_length=80)
+    quota: int | None = Field(None, ge=0)
+    max_uses: int = Field(1, ge=1, le=100)
+    days: float | None = Field(7, gt=0, le=3650)
+
+
+@router.get("/admin/invites")
+def list_invites(request: Request, me: User = Depends(owner_only)) -> list[dict]:
+    return [dict(r) for r in cloud_of(request).db.all("SELECT * FROM invites ORDER BY created_at DESC")]
+
+
+@router.post("/admin/invites")
+def create_invite(body: InviteBody, request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud, invite_id, code = cloud_of(request), new_id(), security.new_code()
+    expires = time.time() + body.days * 86400 if body.days else None
+    with cloud.db.tx() as c:
+        c.execute(
+            "INSERT INTO invites(id,code,note,quota,max_uses,expires_at,created_at) VALUES (?,?,?,?,?,?,?)",
+            (invite_id, code, body.note, body.quota, body.max_uses, expires, now()),
+        )
+    return {"id": invite_id, "code": code, "path": f"/#join={code}"}
+
+
+@router.delete("/admin/invites/{invite_id}")
+def delete_invite(invite_id: str, request: Request, me: User = Depends(owner_only)) -> dict:
+    with cloud_of(request).db.tx() as c:
+        c.execute("DELETE FROM invites WHERE id=?", (invite_id,))
+    return {"ok": True}
+
+
+@router.get("/admin/funnel")
+def get_funnel(request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud = cloud_of(request)
+    return {**cloud.funnel.describe(), "outside_needs_2fa": cloud.db.get_setting("outside_needs_2fa", False)}
+
+
+class FunnelBody(BaseModel):
+    provider: str
+    access: str
+    url: str = ""
+    token: str | None = None
+    outside_needs_2fa: bool = False
+
+
+@router.put("/admin/funnel")
+def set_funnel(body: FunnelBody, request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud = cloud_of(request)
+    cloud.db.set_setting("outside_needs_2fa", body.outside_needs_2fa)
+    cloud.funnel.configure(body.provider, body.access, body.url, body.token)
+    return get_funnel(request, me)
+
+
+@router.patch("/admin/settings")
+def set_settings(request: Request, name: str = Body(embed=True, min_length=1, max_length=60), me: User = Depends(owner_only)) -> dict:
+    cloud_of(request).db.set_setting("name", name.strip())
+    return {"ok": True}
