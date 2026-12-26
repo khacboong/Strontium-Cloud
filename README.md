@@ -183,6 +183,8 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | Someone lost their two-factor phone | They can use a recovery code, or the owner turns it off under **People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
 
+**When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.
+
 ## What it can't do yet
 
 - **No phone app.** Phones use the website, and a WebDAV app for automatic backup.

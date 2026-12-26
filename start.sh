@@ -13,5 +13,6 @@ for python in python3 .venv/bin/python python3.14 python3.13 python3.12 python3.
     exec "$python" start.py "$@"
   fi
 done
-echo "Install Python 3.10 or newer first: https://www.python.org/downloads/"
+mkdir -p logs
+echo "Install Python 3.10 or newer first: https://www.python.org/downloads/" | tee -a logs/strontium.log
 exit 1

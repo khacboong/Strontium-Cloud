@@ -45,7 +45,9 @@ class _Work(QRunnable):
         try:
             result, error = self.work(), None
         except Exception as e:
-            if not isinstance(e, (ApiError, OSError)):
+            if isinstance(e, (ApiError, OSError)):
+                log.info("%s", message_of(e))
+            else:
                 log.exception("background work failed")
             result, error = None, e
         try:

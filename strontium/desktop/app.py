@@ -8,7 +8,7 @@ import logging
 import signal
 import sys
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
@@ -23,6 +23,8 @@ from .host import ADDRESS, Host
 from .tasks import message_of, run
 from .widgets import confirm
 from .window import Window
+
+log = logging.getLogger("strontium")
 
 
 class Desktop(QObject):
@@ -91,6 +93,7 @@ class Desktop(QObject):
         def failed(error: Exception) -> None:
             gate.problem("Can't start your cloud", message_of(error), self.start_hosting)
 
+        log.info("Starting the server on this computer")
         run(gate, self.host.start, ok, failed)
 
     def signed_in(self, found: dict, token: str) -> None:
@@ -126,6 +129,7 @@ class Desktop(QObject):
         run(gate, lambda: probe(address), lambda found: gate.login(found, note), lambda e: gate.problem("Can't open your cloud", message_of(e), self.start))
 
     def open_window(self, me: dict) -> None:
+        log.info("Signed in at %s", self.client.base)
         self.window = Window(self.config, self.client, me)
         self.window.installEventFilter(self)
         self.window.signed_out.connect(self.signed_out)
@@ -257,7 +261,9 @@ def main() -> int:
     parser.add_argument("--hidden", action="store_true", help="start in the tray, for example when you sign in to the computer")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.WARNING)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    log.setLevel(logging.INFO)
+    log.info("Strontium Cloud %s, Qt %s", __version__, qVersion())
     QGuiApplication.setDesktopFileName("strontium-cloud")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Strontium Cloud")

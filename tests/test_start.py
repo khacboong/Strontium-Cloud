@@ -18,6 +18,9 @@ def start(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("one")
     monkeypatch.setattr(start, "HERE", tmp_path)
     monkeypatch.setattr(start, "CHOICE", tmp_path / ".python-choice.json")
+    monkeypatch.setattr(start, "LOG", tmp_path / "logs" / "strontium.log")
+    start.platform.platform()  # runs a program once and remembers the answer
+    start.real_run, start.real_popen = start.run, start.subprocess.Popen
     monkeypatch.setattr(start, "is_locked", lambda: False)
     monkeypatch.setattr(sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
     start.ran = []
@@ -29,9 +32,8 @@ def start(tmp_path, monkeypatch):
             start.python_in(Path(command[-1])).touch()
         return 0
 
-    monkeypatch.setattr(start.subprocess, "call", call)
+    monkeypatch.setattr(start, "run", call)
     monkeypatch.setattr(start.subprocess, "Popen", lambda command, **_: start.ran.append(command))
-    monkeypatch.setattr(start.os, "execv", lambda _, command: start.ran.append(command))
     start.answers = []
     monkeypatch.setattr("builtins.input", lambda _: start.answers.pop(0))
     return start
@@ -85,3 +87,25 @@ def test_nobody_to_ask(start, monkeypatch):
     monkeypatch.setattr(sys, "prefix", sys.base_prefix)
     start.main(["server"])
     assert "venv" in start.ran[0]
+
+
+def test_the_log_has_everything_but_secrets(start, monkeypatch, capfd):
+    monkeypatch.setattr(start.subprocess, "Popen", start.real_popen)
+    code = """import sys
+print("Setup code for the first account: HHNP-6NKG-7DTD")
+print("https://192.168.1.2:8765/#join=AB2C-DEFG and https://a.example/s/TN4NKH9NeLsPVtjcqCj-wqn_", file=sys.stderr)
+print("authtoken=2abcSECRET password: hunter22 naïve")
+sys.exit(3)"""
+    assert start.real_run([sys.executable, "-c", code]) == 3
+    shown, log = capfd.readouterr().out, start.LOG.read_text("utf-8")
+    assert "HHNP-6NKG-7DTD" in shown and "naïve" in shown
+    for secret in ("HHNP", "DEFG", "wqn_", "SECRET", "hunter22"):
+        assert secret not in log
+    assert "Setup code for the first account" in log and "https://192.168.1.2:8765/" in log and "naïve" in log
+
+
+def test_a_large_log_starts_again(start, monkeypatch):
+    monkeypatch.setattr(start, "LOG_LIMIT", 10)
+    start.save("the first long line")
+    start.open_log([])
+    assert "first" in start.LOG.with_name("strontium.old.log").read_text() and "first" not in start.LOG.read_text()

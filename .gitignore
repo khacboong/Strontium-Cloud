@@ -11,3 +11,4 @@ strontium-data/
 .venv-*/
 .python-choice.json
 .last-update.tar.gz
+logs/
