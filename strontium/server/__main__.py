@@ -17,15 +17,18 @@ from pathlib import Path
 
 import uvicorn
 
-from strontium.common import default_data, fingerprint
+from strontium.common import fingerprint
 
 from . import security
 from .app import Gate, create_app
 from .context import Cloud
+from .files import CloudError
 from .routes_accounts import check_password_rules, clear_2fa
+from .storage import Mover, find_data, use_data
 from .tls import ensure_certificate
 
 log = logging.getLogger("strontium")
+quitting = threading.Event()
 
 
 def lan_address() -> str:
@@ -61,7 +64,8 @@ class HomeServer(Server):
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=[])
         loop = asyncio.get_running_loop()
-        threading.Thread(target=self._accept, args=(loop,), daemon=True, name="accept").start()
+        self.accepting = threading.Thread(target=self._accept, args=(loop,), daemon=True, name="accept")
+        self.accepting.start()
 
     def _accept(self, loop: asyncio.AbstractEventLoop) -> None:
         """Look at the first byte of each connection. TLS always starts with 0x16."""
@@ -121,7 +125,7 @@ class HomeServer(Server):
             sock.close()  # a failed handshake, such as a browser that doesn't trust the certificate yet
 
 
-async def serve(cloud: Cloud, host: str, follow_stdin: bool = False) -> None:
+async def serve(cloud: Cloud, host: str) -> None:
     app = create_app(cloud)
     common = {"log_level": "warning", "server_header": False, "proxy_headers": False, "ws_max_size": 8_000_000}
     common["timeout_graceful_shutdown"] = 3
@@ -142,18 +146,13 @@ async def serve(cloud: Cloud, host: str, follow_stdin: bool = False) -> None:
         uvicorn.Config(Gate(app, cloud, True), host="127.0.0.1", port=cloud.funnel.port, lifespan="off", **common)
     )
 
-    def stop(*_):
+    def stop() -> None:
         home.should_exit = outside.should_exit = True
 
-    if follow_stdin:
-        # The desktop app started us. When it closes the pipe or goes away, stop cleanly on every system.
-        def wait_for_parent():
-            sys.stdin.buffer.read()
-            stop()
+    cloud.stop = stop
+    if quitting.is_set():
+        return
 
-        threading.Thread(target=wait_for_parent, daemon=True).start()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, stop)
     log.info("Server name: %s", cloud.db.get_setting("name", "Strontium Cloud"))
     log.info("Strontium Cloud is running. Open it in a browser:")
     log.info("  on this computer:     http://localhost:%s", cloud.port)
@@ -162,6 +161,7 @@ async def serve(cloud: Cloud, host: str, follow_stdin: bool = False) -> None:
     if cloud.db.one("SELECT 1 FROM users LIMIT 1") is None:
         log.info("Setup code for the first account: %s", cloud.setup_code)
     await asyncio.gather(home.serve(), outside.serve())
+    await asyncio.to_thread(home.accepting.join, 5)  # it holds the port, and the server may start again
 
 
 def port_is_free(host: str, port: int) -> bool:
@@ -177,7 +177,9 @@ def port_is_free(host: str, port: int) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="strontium-server", description="Run your Strontium Cloud.")
-    parser.add_argument("--data", type=Path, default=default_data(), help="where files and accounts are stored")
+    parser.add_argument("--data", type=Path, help="use this folder for files and accounts, for this start only")
+    parser.add_argument("--move-data", type=Path, metavar="FOLDER", help="move files and accounts to another folder or disk, and exit")
+    parser.add_argument("--use-data", type=Path, metavar="FOLDER", help="use a cloud that is already in this folder from now on, and exit")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--funnel-port", type=int, default=8766, help="local port that tunnels connect to")
     parser.add_argument("--host", default="0.0.0.0", help="use 127.0.0.1 to hide it from the home network")
@@ -188,18 +190,63 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    cloud = Cloud(args.data.expanduser().resolve(), args.port, args.funnel_port, not args.no_https)
+    if args.use_data:
+        log.info("Files are stored in %s from now on.", use_data(args.use_data))
+        return
+    data, fixed = find_data(args.data)
+    ports = ((args.host, args.port), ("127.0.0.1", args.funnel_port))
+    if not args.reset_owner:
+        for host, port in ports:
+            if not port_is_free(host, port):
+                sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
+    mover = Mover(data, fixed)
+    if args.move_data:
+        move_data(mover, args.move_data)
+        return
+
+    def quit_now(*_) -> None:
+        quitting.set()
+        mover.cancel()
+        cloud.stop()
+
+    cloud = Cloud(data, args.port, args.funnel_port, not args.no_https)
     if args.reset_owner:
         reset_owner(cloud)
         return
-    for host, port in ((args.host, args.port), ("127.0.0.1", args.funnel_port)):
-        if not port_is_free(host, port):
-            sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
-    log.info("Files are stored in %s", cloud.data)
+    if args.follow_stdin:
+        # The desktop app started us. When it closes the pipe or goes away, stop cleanly on every system.
+        threading.Thread(target=lambda: (sys.stdin.buffer.read(), quit_now()), daemon=True).start()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, quit_now)
+    while True:
+        cloud.mover = mover
+        log.info("Files are stored in %s", cloud.data)
+        try:
+            asyncio.run(serve(cloud, args.host))
+        finally:
+            cloud.close()
+        if quitting.is_set() or mover.state != "finishing":
+            break
+        mover.finish()  # if it fails, the server goes on with the old folder
+        cloud = Cloud(mover.data, args.port, args.funnel_port, not args.no_https)
+    if mover.thread:
+        mover.thread.join(10)
+
+
+def move_data(mover: Mover, folder: Path) -> None:
+    """For a server without a screen. It isn't running now, so everything can be copied at once."""
     try:
-        asyncio.run(serve(cloud, args.host, args.follow_stdin))
-    finally:
-        cloud.close()
+        if not (mover.data / "strontium.db").is_file():
+            sys.exit("There is nothing to move yet. Start the server once first.")
+        mover.begin(str(folder.expanduser().absolute()), lambda: None)
+    except CloudError as e:
+        sys.exit(e.message)
+    log.info("Copying to %s", mover.target)
+    while mover.thread.is_alive():
+        mover.thread.join(5)
+        log.info("%d%%", 100 * mover.done / max(1, mover.total))
+    if mover.state == "error" or not mover.finish():
+        sys.exit(f"{mover.message} Nothing was changed, and your files are still in {mover.data}.")
 
 
 def reset_owner(cloud: Cloud) -> None:

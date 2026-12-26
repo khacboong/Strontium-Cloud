@@ -33,12 +33,12 @@ def fingerprint(pem: str) -> str:
     return " ".join(raw[i : i + 4] for i in range(0, 32, 4))
 
 
-def default_data() -> Path:
-    """Where the server keeps its files. The desktop app keeps its settings next to it."""
-    if os.environ.get("STRONTIUM_DATA"):
-        return Path(os.environ["STRONTIUM_DATA"])
+def home_folder() -> Path:
+    """Holds the settings of the desktop app, and the server's files unless they were moved."""
+    if os.environ.get("STRONTIUM_HOME"):
+        return Path(os.environ["STRONTIUM_HOME"])
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "StrontiumCloud" / "server"
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "StrontiumCloud"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "StrontiumCloud" / "server"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "strontium-cloud" / "server"
+        return Path.home() / "Library" / "Application Support" / "StrontiumCloud"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "strontium-cloud"

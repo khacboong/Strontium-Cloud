@@ -6,11 +6,11 @@ import json
 import os
 from pathlib import Path
 
-from strontium.common import default_data
+from strontium.common import home_folder
 
 
 def config_dir() -> Path:
-    path = Path(os.environ["STRONTIUM_CONFIG"]) if os.environ.get("STRONTIUM_CONFIG") else default_data().parent / "desktop"
+    path = Path(os.environ["STRONTIUM_CONFIG"]) if os.environ.get("STRONTIUM_CONFIG") else home_folder() / "desktop"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

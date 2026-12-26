@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from strontium import __version__
 from strontium.client.api import CloudClient
-from strontium.common import default_data
+from strontium.common import home_folder
 
 from . import dialogs, theme
 from .config import Config, config_dir
@@ -301,7 +301,7 @@ def main(server: dict | None = None) -> int:
         server = {"url": "", "cert": None, "fixed": False}
     if server:  # keeps its settings apart from the app that runs the server, which may be on the same computer
         name = "client-" + hashlib.sha256(server["url"].encode()).hexdigest()[:12] if server["fixed"] else "client"
-        os.environ.setdefault("STRONTIUM_CONFIG", str(default_data().parent / name))
+        os.environ.setdefault("STRONTIUM_CONFIG", str(home_folder() / name))
     where = {"filename": config_dir() / "client.log", "filemode": "w", "encoding": "utf-8"} if getattr(sys, "frozen", False) else {}
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s" if where else "%(levelname)s %(message)s", **where)
     log.setLevel(logging.INFO)

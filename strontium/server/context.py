@@ -16,6 +16,7 @@ from .db import Database, now
 from .files import ROLE_NAMES, CloudError, Files
 from .funnel import Funnel
 from .live import LiveDocs
+from .storage import Mover
 
 SESSION_DAYS = 90
 COOKIE = "strontium"
@@ -40,6 +41,8 @@ class Cloud:
         self.setup_code = security.new_code()
         self.lan_url = ""
         self.fingerprint = ""
+        self.mover: Mover | None = None  # set by the command line, which can restart the server
+        self.stop = lambda: None
 
     def close(self) -> None:
         self.funnel.stop()
