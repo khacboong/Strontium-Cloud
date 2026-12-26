@@ -5,7 +5,8 @@ import { button, el, icon, iconButton, size, toast } from "./ui.js";
 const AT_ONCE = 3;
 const IN_MEMORY = matchMedia("(pointer: coarse)").matches ? 200e6 : 500e6; // larger downloads go straight to the disk
 const list = [];
-let active = 0, small = false, panel = null, timer = null, idle = () => {};
+const CLOSE_AFTER = 3000;
+let active = 0, closing = null, small = false, panel = null, timer = null, idle = () => {};
 const heading = el("span", { class: "grow" }), rows = el("ul", {});
 
 const isBusy = (t) => t.state === "busy" || t.state === "waiting";
@@ -43,6 +44,7 @@ function stop(t) {
   if (t.state === "waiting") { t.state = "error"; t.message = "Stopped"; }
   t.paused = false;
   draw();
+  closeSoon();
 }
 
 function build(t) {
@@ -75,11 +77,18 @@ function build(t) {
   rows.append(t.row);
 }
 
+const close = () => { list.length = 0; rows.replaceChildren(); draw(); };
+/** When everything is finished, the panel goes away by itself. It stays after an error, and while the mouse is on it. */
+function closeSoon() {
+  clearTimeout(closing);
+  if (list.some((t) => isBusy(t) || (t.state === "error" && t.message !== "Stopped"))) return;
+  closing = setTimeout(() => (panel?.matches(":hover, :has(:focus-visible)") ? closeSoon() : close()), CLOSE_AFTER);
+}
 function draw() {
   if (!list.length) { panel?.remove(); panel = null; clearInterval(timer); timer = null; return; }
   const left = list.filter(isBusy).length;
   if (!panel) {
-    const fold = iconButton("down", "Make smaller", () => { small = !small; draw(); }), shut = iconButton("close", "Close", () => { list.length = 0; rows.replaceChildren(); draw(); }, "shut");
+    const fold = iconButton("down", "Make smaller", () => { small = !small; draw(); }), shut = iconButton("close", "Close", close, "shut");
     panel = el("section", { class: "transfers", "aria-label": "Transfers" }, el("header", {}, heading, fold, shut), rows);
   }
   if (!panel.isConnected) document.body.append(panel);
@@ -91,6 +100,7 @@ function draw() {
   if (!left) { clearInterval(timer); timer = null; }
 }
 function reset(t) {
+  clearTimeout(closing);
   Object.assign(t, { state: "waiting", done: 0, step: "", message: "", paused: false, resumed: null, go: null, link: null, stop: new AbortController(), samples: [], active: 0, since: 0 });
 }
 function add(t) {
@@ -125,6 +135,7 @@ async function run(t) {
   draw();
   if (!list.some(isBusy)) idle();
   pump();
+  closeSoon();
 }
 /** Work calls this now and then. It waits while the transfer is paused. */
 async function moved(t, done, step = "") {

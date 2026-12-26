@@ -321,6 +321,13 @@ def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
     shown(line, QAbstractButton, "Try again")[0].click()
     wait(lambda: line.values["Status"].full == "Done and checked", 30)
     assert target.stat().st_size == 150_000_000 and shown(line, QAbstractButton, "Open its folder")
+    wait(lambda: box.isHidden() and not box.items)  # it closes by itself
+
+    window.transfers.download([{**window.model.nodes[0], "id": "gone"}], target)
+    wait(lambda: box.items[0].state == "error")
+    end = time.monotonic() + 4
+    wait(lambda: time.monotonic() > end)
+    assert box.isVisible() and box.items, "an error stays until someone has seen it"
 
 
 def drag(view, start, end, keys=Qt.KeyboardModifier.NoModifier):

@@ -24,6 +24,7 @@ from . import theme
 from .tasks import message_of
 from .widgets import Elided, button, icon_button, icon_label, label, row, scrolling, size_text
 
+CLOSE_AFTER = 3000  # milliseconds
 AT_ONCE = 3
 
 
@@ -270,7 +271,12 @@ class Transfers(QFrame):
         self.setFixedWidth(400)
         self.tick = QTimer(self, interval=1000)  # the time and the speed also change while nothing arrives
         self.tick.timeout.connect(self._draw)
+        self.closing = QTimer(self, interval=CLOSE_AFTER, singleShot=True)
+        self.closing.timeout.connect(self._close_unless_used)
         self.hide()
+
+    def _close_unless_used(self) -> None:
+        self.closing.start() if self.underMouse() else self._close()
 
     @property
     def busy(self) -> bool:
@@ -279,6 +285,7 @@ class Transfers(QFrame):
     def _close(self) -> None:
         for r in self.rows:
             r.deleteLater()
+        self.closing.stop()
         self.items.clear()
         self.rows.clear()
         self.tick.stop()
@@ -327,6 +334,11 @@ class Transfers(QFrame):
         self.title.setText(f"{left} of {len(self.items)} left" if left else "Transfers finished")
         self.shut.setVisible(not left)
         self.tick.start() if left else self.tick.stop()
+        # When everything is finished, the panel goes away by itself. After an error it stays.
+        if left or any(t.state == "error" and t.message != "Stopped" for t in self.items):
+            self.closing.stop()
+        elif not self.closing.isActive():
+            self.closing.start()
         self.show()
         self._fit()
         self.raise_()

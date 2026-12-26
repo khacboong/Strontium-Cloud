@@ -8,18 +8,21 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from strontium import __version__
-from strontium.client.api import CloudClient
+import strontium
+from strontium.client.api import Cancelled, CloudClient
 from strontium.common import home_folder
 
-from . import theme
+from . import theme, updater
 from .config import Config, config_dir
 from .connect import Gate, known, split_link
 from .tasks import message_of, run
@@ -32,7 +35,8 @@ log = logging.getLogger("strontium")
 class Desktop(QObject):
     def __init__(self, app: QApplication, link: str = "", hidden: bool = False, server: dict | None = None):
         """server is None on the computer that runs the server. A client has {"url", "cert", "fixed"}: with fixed it only
-        ever connects there. Otherwise it asks if url is the right server, or for an address if url is empty."""
+        ever connects there. Otherwise it asks if url is the right server, or for an address if url is empty.
+        A built client also has "key", which its updates have to be signed with."""
         super().__init__()
         self.app, self.link, self.hidden, self.server = app, link, hidden, server
         self.config = Config("home" if server is None else "fixed" if server["fixed"] else "client")
@@ -45,7 +49,11 @@ class Desktop(QObject):
         self.window: Window | None = None
         self.client: CloudClient | None = None
         self.quitting = False
+        self.up_to_date = not (server and server.get("key"))  # or it has been asked already
+        self.updating = threading.Event()  # set to stop the update
+        self.replacement: Path | None = None
         self.told = False
+        self.update_problem = ""
         self.last_crash = float("-inf")
         theme.apply(app, self.config["theme"], self.config["color"])
         app.setWindowIcon(theme.app_icon())
@@ -116,8 +124,10 @@ class Desktop(QObject):
             self.sign_in()
             return
         gate = self.open_gate()
-        gate.waiting("Connecting")
         again = lambda: self.enter(what, code, note)  # noqa: E731
+        if self.update_first(again):
+            return
+        gate.waiting("Connecting")
         url, cert = self.config["home_url"], self.config["cert"]
 
         def ok(found: dict) -> None:
@@ -149,6 +159,8 @@ class Desktop(QObject):
     def sign_in(self) -> None:
         config = self.config
         gate = self.open_gate()
+        if self.update_first(self.sign_in):
+            return
         gate.waiting("Opening your cloud")
         client = CloudClient(config["home_url"], config["cert"], config["token"], config["outside_url"])
 
@@ -169,6 +181,72 @@ class Desktop(QObject):
 
         run(gate, lambda: client.get("/me"), ok, failed)
 
+    def update_first(self, then: Callable) -> bool:
+        """At every start, before anything else: install a newer version if the server has one, or go on with then."""
+        if self.up_to_date:
+            return False
+        self.up_to_date = True
+        config, gate = self.config, self.open_gate()
+        client = CloudClient(config["home_url"], config["cert"], config["token"], config["outside_url"])
+        gate.waiting("Looking for updates")
+
+        def go_on(why: str = "") -> None:
+            client.close()
+            self.update_problem = why
+            then()
+
+        def looked(found: dict | None) -> None:
+            if found is None or config["update_failed"] == found["version"]:
+                go_on()
+                return
+            log.info("Updating from version %s to %s", strontium.__version__, found["version"])
+            progress = gate.updating(found["version"], self.updating.set)
+            run(gate, lambda: self._update(client, found, progress), ready, lambda e: failed(e, found["version"]))
+
+        def not_looked(error: Exception) -> None:
+            # From outside, the server only answers after signing in, so ask again then.
+            self.up_to_date = getattr(error, "status", 0) != 401
+            log.info("No update: %s", message_of(error))
+            go_on()
+
+        def failed(error: Exception, version: str) -> None:
+            if isinstance(error, updater.DoesNotStart):
+                config.set(update_failed=version)
+            if isinstance(error, Cancelled):
+                log.info("The update was put off")
+                go_on()
+                return
+            log.warning("The update failed: %s", message_of(error))
+            go_on(f"The app couldn't update to version {version}. {message_of(error)} You can go on with this version.")
+
+        def ready(new: Path) -> None:
+            self.replacement = new
+            self.really_quit()
+
+        run(gate, lambda: updater.look(client, self.server["key"]), looked, not_looked)
+        return True
+
+    def _update(self, client: CloudClient, found: dict, progress: Callable) -> Path:
+        new = updater.prepare(client, found, self.server, progress, self.updating)
+        if self.updating.is_set():
+            raise Cancelled
+        if sys.platform != "win32":
+            updater.swap(new)
+        return new
+
+    def after_update(self) -> None:
+        """Once the window is open, this version works."""
+        before, now = self.config["version"], strontium.__version__
+        if self.server and self.server.get("key"):
+            run(self.window, updater.clean)
+        if before != now:
+            self.config.set(version=now)
+        if self.update_problem:
+            self.window.toast(self.update_problem, "OK", lambda: None)
+        elif before and before != now:
+            self.window.toast(f"Updated to version {now}")
+        self.update_problem = ""
+
     def open_window(self, me: dict) -> None:
         log.info("Signed in at %s", self.client.base)
         self.window = Window(self.config, self.client, me)
@@ -180,6 +258,7 @@ class Desktop(QObject):
         if not self.hidden or not self.tray:
             self.window.show()
         self.close_gate()
+        self.after_update()
 
     def close_gate(self) -> None:
         if self.gate:
@@ -286,6 +365,7 @@ class Desktop(QObject):
 
     def really_quit(self) -> None:
         self.quitting = True
+        self.updating.set()
         self.close_window()
         self.close_gate()
         if self.tray:
@@ -317,7 +397,8 @@ def main(server: dict | None = None) -> int:
     if server is None:
         parser.add_argument("--client", action="store_true", help="don't run a server here, but connect to one")
     parser.add_argument("--hidden", action="store_true", help="start in the tray, for example when you sign in to the computer")
-    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--version", action="version", version=strontium.__version__)
+    parser.add_argument("--self-test", default="", metavar="FILE", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if server is None and args.client:
         server = {"url": "", "cert": None, "fixed": False}
@@ -327,7 +408,7 @@ def main(server: dict | None = None) -> int:
     where = {"filename": config_dir() / "client.log", "filemode": "w", "encoding": "utf-8"} if getattr(sys, "frozen", False) else {}
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(message)s" if where else "%(levelname)s %(message)s", **where)
     log.setLevel(logging.INFO)
-    log.info("Strontium Cloud %s, Qt %s", __version__, qVersion())
+    log.info("Strontium Cloud %s, Qt %s", strontium.__version__, qVersion())
     QGuiApplication.setDesktopFileName("strontium-cloud")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Strontium Cloud")
@@ -336,6 +417,11 @@ def main(server: dict | None = None) -> int:
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("strontium.cloud")
     name = "strontium-" + hashlib.sha256(str(config_dir()).encode()).hexdigest()[:16]
+    if args.self_test:  # an update tries the new version before it takes over
+        window = Desktop(app, "", True, server).open_gate()
+        window.ensurePolished()
+        Path(args.self_test).write_text(strontium.__version__, "utf-8")
+        return 0
     listener = only_one(name)
     if listener is None:
         return 0
@@ -349,7 +435,11 @@ def main(server: dict | None = None) -> int:
     tick.timeout.connect(lambda: None)
     tick.start()
     QTimer.singleShot(0, desktop, desktop.start)
-    return app.exec()
+    code = app.exec()
+    if desktop.replacement:
+        listener.close()  # or the new version would think that the app is already open
+        updater.restart(desktop.replacement, sys.argv[1:])
+    return code
 
 
 if __name__ == "__main__":

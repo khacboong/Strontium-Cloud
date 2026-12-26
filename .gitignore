@@ -12,3 +12,4 @@ strontium-data/
 .python-choice.json
 .last-update.tar.gz
 logs/
+parts/

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -24,7 +25,7 @@ from . import theme
 from .dialogs import this_device
 from .settings import choose_storage
 from .tasks import message_of, run
-from .widgets import Attempts, button, card, clear, field, label, row, text_input
+from .widgets import Attempts, button, card, clear, field, label, row, size_text, text_input
 
 
 def known(url: str, cert: str | None) -> dict:
@@ -53,6 +54,7 @@ class Gate(Attempts, QWidget):
 
     server_chosen = Signal(dict, str, str)  # what probe() found, and what the pasted link asked for
     change_wanted = Signal()
+    moved = Signal(object, object)  # how far an update is. Sizes can be larger than what fits in a Qt int.
     signed_in = Signal(dict, str)  # what probe() found, and the token
 
     def __init__(self, mode: str):
@@ -152,6 +154,26 @@ class Gate(Attempts, QWidget):
     def waiting(self, text: str) -> None:
         self.submit = None
         self._page(text, label("One moment…", "muted"))
+
+    def updating(self, version: str, later: Callable) -> Callable[[int, int], None]:
+        """Returns what to call with the downloaded size and the whole size, from any thread."""
+        self.submit = None
+        bar, text = QProgressBar(), label("Downloading", "muted")
+        bar.setTextVisible(False)
+        bar.setRange(0, 1000)
+
+        def show(done: int, total: int) -> None:
+            bar.setValue(int(1000 * done / max(1, total)))
+            text.setText(f"{size_text(done)} of {size_text(total)}" if done < total else "Checking the new version. The app restarts by itself.")
+
+        def put_off() -> None:
+            wait.setEnabled(False)
+            later()
+
+        wait = button("Later", put_off)
+        self._page(f"Updating to version {version}", bar, text, row("stretch", wait))
+        self.moved.connect(show)
+        return self.moved.emit
 
     def problem(self, title: str, text: str, again: Callable) -> None:
         self.submit = None

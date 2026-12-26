@@ -26,7 +26,7 @@ log = logging.getLogger("strontium")
 DATABASE = "strontium.db"
 MARK = "unfinished-move.txt"  # is in the new folder until everything has arrived
 FOLDER_NAME = "Strontium Cloud"
-OURS = ("blobs", "incoming", "thumbs", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
+OURS = ("blobs", "incoming", "thumbs", "apps", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
 SPARE = 500_000_000
 
 
@@ -225,7 +225,7 @@ class Mover:
                 if str(p.relative_to(new)) not in wanted:
                     p.unlink()  # deleted in the cloud while it was copied
             shutil.rmtree(new / "incoming", ignore_errors=True)
-            for source in [*(old / "incoming").rglob("*"), old / "server.crt", old / "server.key"]:
+            for source in [*(old / "incoming").rglob("*"), *(old / "apps").glob("*"), old / "server.crt", old / "server.key"]:
                 if source.is_file():
                     self._copy(source, new / source.relative_to(old))
             self._copy_database(old / DATABASE, new / DATABASE)

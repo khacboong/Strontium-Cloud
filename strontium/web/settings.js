@@ -1,6 +1,7 @@
 // The settings page. Each section returns what goes on the page when it is opened.
 import { api, del, get, patch, post, put } from "./api.js";
 import { copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
+import { addDownload } from "./transfers.js";
 import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, size, toast, when } from "./ui.js";
 
 const theme = window.strontiumTheme;
@@ -57,6 +58,38 @@ function storage() {
   };
   return load().then(() => box);
 }
+
+const FIRST_START = {
+  mac: "Open the ZIP and move the app to Applications. The first time, macOS says that it can't check the app, because no Apple account signed it. Close that message, open System Settings > Privacy & Security and press Open Anyway.",
+  windows: "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. The first time, Windows says that it doesn't know the app, because no paid certificate signed it. Press More info, then Run anyway.",
+  linux: "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. It needs a system from 2022 or later.",
+};
+
+/** The best guess for this device. Safari and Firefox don't say which chip a Mac has. */
+async function thisSystem() {
+  const agent = navigator.userAgent;
+  if (/Android|iPhone|iPad|Mobile/.test(agent) || (agent.includes("Mac") && navigator.maxTouchPoints > 1)) return "phone";
+  if (agent.includes("Windows")) return "windows-x64";
+  if (agent.includes("Linux")) return "linux-x64";
+  if (!agent.includes("Mac")) return "";
+  const { architecture } = (await navigator.userAgentData?.getHighEntropyValues(["architecture"]).catch(() => null)) || {};
+  return architecture === "x86" ? "mac-x64" : "mac-arm64";
+}
+
+const installPane = (owner) => async () => {
+  const [apps, here] = await Promise.all([get("/apps"), thisSystem()]);
+  apps.sort((a, b) => (b.system === here) - (a.system === here));
+  return [
+    here === "phone" ? el("p", {}, "There is no app for phones yet. Use this website, or Phone and app sync for automatic photo backup. These are for computers:")
+      : el("p", { class: "muted" }, "The app can keep a folder in sync, and updates itself. It comes from this cloud server."),
+    apps.map((a) => el("div", { class: "card" },
+      el("div", { class: "row" }, icon("laptop"), el("div", { class: "grow" }, el("strong", {}, a.name), el("div", { class: "muted small" }, a.version ? `Version ${a.version}, ${size(a.size)}` : "Not available yet")),
+        a.system === here && el("span", { class: "pill" }, "Your computer"),
+        a.version && button("Install app", () => addDownload(a.file, `/api/apps/${a.system}/download`), a.system === here ? "primary" : "", "download")),
+      a.version && el("p", { class: "muted small" }, FIRST_START[a.system.split("-")[0]]))),
+    owner && el("p", { class: "muted" }, "To put a new version here, run ./start.sh build in the project folder on the server's computer."),
+  ];
+};
 
 /** What this person can change. Each entry is {id, group, icon, label, draw}. */
 export function settingsSections(me, refresh) {
@@ -170,7 +203,7 @@ export function settingsSections(me, refresh) {
   const you = "You", server = "Server", owner = me.role === "owner";
   const list = [
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
-    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
+    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Install the app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
     owner && [server, "invites", "plus", "Invites", invites], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];

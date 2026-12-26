@@ -8,7 +8,8 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 from shiboken6 import isValid
 
-from strontium.client.api import ApiError
+from strontium.apps import BadPackage
+from strontium.client.api import ApiError, Cancelled
 
 log = logging.getLogger("strontium")
 
@@ -45,7 +46,7 @@ class _Work(QRunnable):
         try:
             result, error = self.work(), None
         except Exception as e:
-            if isinstance(e, (ApiError, OSError)):
+            if isinstance(e, (ApiError, BadPackage, Cancelled, OSError)):
                 log.info("%s", message_of(e))
             else:
                 log.exception("background work failed")
