@@ -1,5 +1,6 @@
 """The desktop app, driven through its own buttons and fields against a real server."""
 
+import hashlib
 import os
 import sys
 import time
@@ -253,6 +254,42 @@ def test_create_an_account_and_approve_it(start, server, request):
     press(desktop.gate, "Sign in")
     wait(lambda: desktop.window)
     assert desktop.window.me["username"] == name
+
+
+def test_google_sign_in_comes_back_to_the_app(start, server, request, monkeypatch):
+    """Everything but Google itself: its page is a redirect here, and its answer is made up."""
+    import httpx
+    from PySide6.QtGui import QDesktopServices
+
+    from strontium.desktop import browser_login
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    window = request.getfixturevalue("window")
+    window.open_settings("providers")
+    wait(lambda: shown(window.settings, QAbstractButton, "Check and turn on"))
+    press(window.settings, "Check and turn on")
+    wait(lambda: "Paste both" in window.settings.error.text())
+
+    class Client:
+        """Stands in for the server's start page."""
+
+        def post(self, path, **body):
+            assert path == "/auth/google/start" and body["return_to"].startswith("http://127.0.0.1:")
+            self.body = body
+            return {"url": "https://accounts.example.com/"}
+
+    client, got = Client(), []
+    browser_login.BrowserLogin(window, client, "google", got.append, got.append)
+    wait(lambda: opened == ["https://accounts.example.com/"])
+    back = client.body["return_to"]
+    assert httpx.get(back + "favicon.ico", trust_env=False).status_code == 404 and not got
+    assert "go back" in httpx.get(back + "?login=ticket", trust_env=False).text.lower()
+    wait(lambda: got)
+    assert got[0]["ticket"] == "ticket" and hashlib.sha256(got[0]["secret"].encode()).hexdigest() == client.body["challenge"]
+    stopped = browser_login.BrowserLogin(window, client, "google", got.append, got.append)
+    stopped.cancel.set()
+    wait(lambda: len(got) == 2)
 
 
 def test_two_factor_sign_in(start, server):

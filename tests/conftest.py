@@ -4,8 +4,12 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for build_client.py
+
 from starlette.testclient import TestClient
 
 from strontium.client.api import ApiError, CloudClient, probe

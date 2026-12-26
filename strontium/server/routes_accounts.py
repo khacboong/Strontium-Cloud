@@ -34,6 +34,7 @@ from .files import CloudError, not_found
 
 router = APIRouter(prefix="/api")
 WEAK = {"password", "passwort", "strontium", "qwertyuiop", "1234567890", "0123456789", "iloveyou12", "letmein123"}
+NO_PASSWORD = "!"  # signs in with Google or Microsoft only. No password matches it.
 MAX_WAITING = 50  # people who wait for approval, so that nobody can fill the list without end
 
 
@@ -114,10 +115,13 @@ def profile(cloud: Cloud, user_id: str) -> dict:
 
 @router.get("/info")
 def info(request: Request) -> dict:
+    from .routes_login import offered
+
     cloud = cloud_of(request)
     return {
         "app": "strontium-cloud", "version": __version__, "name": cloud.db.get_setting("name", "Strontium Cloud"),
         "needs_setup": cloud.db.one("SELECT 1 FROM users LIMIT 1") is None, "signup": signup_mode(request),
+        "providers": offered(request),
     }  # fmt: skip
 
 
@@ -359,6 +363,10 @@ def get_avatar(user_id: str, request: Request, me: User = Depends(current_user))
 
 
 def recheck_password(cloud: Cloud, me: User, password: str) -> None:
+    if me.row["password_hash"] == NO_PASSWORD:
+        if cloud.confirmed.get(me.session_id, 0) < now() - 600:
+            raise CloudError(403, "Sign out and in again with Google or Microsoft, then do this within ten minutes.", "sign_in_again")
+        return
     key = f"recheck {me.id}"
     cloud.throttle_check(key)
     if not security.verify_password(me.row["password_hash"], password):
@@ -368,7 +376,7 @@ def recheck_password(cloud: Cloud, me: User, password: str) -> None:
 
 @router.post("/me/password")
 def change_password(
-    request: Request, old: str = Body(embed=True), new: str = Body(embed=True), me: User = Depends(current_user)
+    request: Request, old: str = Body("", embed=True), new: str = Body(embed=True), me: User = Depends(current_user)
 ) -> dict:
     cloud = cloud_of(request)
     recheck_password(cloud, me, old)
@@ -382,7 +390,7 @@ def change_password(
 
 
 @router.post("/me/2fa/start")
-def start_2fa(request: Request, password: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+def start_2fa(request: Request, password: str = Body("", embed=True), me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
     recheck_password(cloud, me, password)
     if me.row["totp_on"]:
@@ -411,7 +419,7 @@ def confirm_2fa(request: Request, code: str = Body(embed=True), me: User = Depen
 
 
 @router.post("/me/2fa/off")
-def stop_2fa(request: Request, password: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
+def stop_2fa(request: Request, password: str = Body("", embed=True), me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
     recheck_password(cloud, me, password)
     clear_2fa(cloud, me.id)
@@ -534,7 +542,10 @@ def admin_users(request: Request, me: User = Depends(owner_only)) -> list[dict]:
 @router.get("/admin/signups")
 def list_signups(request: Request, me: User = Depends(owner_only)) -> dict:
     db = cloud_of(request).db
-    rows = db.all("SELECT id, username, display_name, outside, created_at FROM signups ORDER BY created_at")
+    rows = db.all(
+        "SELECT s.id, username, display_name, outside, s.created_at, provider, email "
+        "FROM signups s LEFT JOIN identities i ON i.signup_id=s.id ORDER BY s.created_at"
+    )
     return {
         "mode": db.get_setting("signup", "approve"), "quota": db.get_setting("standard_quota"),
         "waiting": [{**dict(r), "outside": bool(r["outside"])} for r in rows],
@@ -559,11 +570,14 @@ def set_signups(body: SignupSettings, request: Request, me: User = Depends(owner
 def approve_signup(signup_id: str, request: Request, me: User = Depends(owner_only)) -> dict:
     cloud = cloud_of(request)
     with cloud.db.tx() as c:
-        row = c.execute("DELETE FROM signups WHERE id=? RETURNING *", (signup_id,)).fetchone()
+        row = cloud.db.one("SELECT * FROM signups WHERE id=?", signup_id)
         if row is None:
             raise not_found()
         quota = cloud.db.get_setting("standard_quota")
-        return {"id": add_user(cloud, row["username"], row["password_hash"], row["display_name"], "member", quota)}
+        user_id = add_user(cloud, row["username"], row["password_hash"], row["display_name"], "member", quota)
+        c.execute("UPDATE identities SET user_id=?, signup_id=NULL WHERE signup_id=?", (user_id, signup_id))
+        c.execute("DELETE FROM signups WHERE id=?", (signup_id,))
+        return {"id": user_id}
 
 
 @router.delete("/admin/signups/{signup_id}")

@@ -3,6 +3,7 @@ import { del, events, fitsInZip, get, patch, post, put, safeName, upload, zipFol
 import { driveDialog, pairDialog, shareDialog } from "./dialogs.js";
 import { settingsSections } from "./settings.js";
 import { addDownload, addUpload, whenIdle } from "./transfers.js";
+import { NAMES, providerButtons, started } from "./providers.js";
 import { nodeUrls, openPreview } from "./preview.js";
 import {
   ask, attempt, avatar, button, confirm, dialog, el, field, fullDate, icon, iconButton, menu, size, toast, typeIcon, typeOf, when,
@@ -27,9 +28,9 @@ let ui = {};
 // ---- signing in --------------------------------------------------------------
 
 const gate = (title, inner, submit) => {
-  const error = el("p", { class: "error small", role: "alert" });
+  const error = el("p", { class: "error small", role: "alert" }), end = inner.findIndex((x) => x.matches(".btn") || x.querySelector(".btn")); // right above the first button
   const form = el("form", { onsubmit: async (e) => { e.preventDefault(); const b = form.querySelector(".primary"); b.disabled = true; await attempt(submit, error); b.disabled = false; } },
-    el("img", { src: "/web/logo.svg", alt: "" }), el("h1", {}, title), ...inner.slice(0, -1), error, inner.at(-1));
+    el("img", { src: "/web/logo.svg", alt: "" }), el("h1", {}, title), ...inner.slice(0, end), error, ...inner.slice(end));
   document.body.replaceChildren(el("main", { class: "gate" }, form));
   form.querySelector("input")?.focus();
 };
@@ -42,7 +43,7 @@ function signIn(info, note = "") {
 
   codeField.style.display = "none";
   gate(`Sign in to ${info.name}`, [note && el("p", { role: "status" }, note), field("Username", user), field("Password", password), codeField,
-    el("div", { class: "col tight" }, submitButton("Sign in"), info.signup !== "off" && el("button", { class: "btn", type: "button", onclick: () => signUpPage(info) }, "Create an account"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("") }, "I have an invite code"))].filter(Boolean),
+    el("div", { class: "col tight" }, submitButton("Sign in"), info.signup !== "off" && el("button", { class: "btn", type: "button", onclick: () => signUpPage(info) }, "Create an account"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("", info.providers) }, "I have an invite code")), providerButtons(info.providers)].filter(Boolean),
   async () => {
     try { await post("/login", { username: user.value, password: password.value, code: code.value, device: deviceName() }); } catch (e) {
       if (e.code !== "need_code") throw e;
@@ -57,16 +58,34 @@ function signUpPage(info) {
   const name = input({ autocomplete: "name", autocapitalize: "words" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
   gate(`Create an account on ${info.name}`, [info.signup === "approve" && el("p", { class: "muted" }, "The owner has to approve it before you can sign in."),
     field("Your name", name), field("Username", user, "No spaces. Letters, digits, dots, dashes and underscores work."), field("Password", password, "At least 10 characters"),
-    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => signIn(info) }, "I already have an account"))].filter(Boolean),
+    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => signIn(info) }, "I already have an account")), providerButtons(info.providers)].filter(Boolean),
   async () => {
     const made = await post("/signup", { display_name: name.value, username: user.value, password: password.value, device: deviceName() });
     if (made.waiting) signIn(info, "Your account was created. Once the owner has approved it, you can sign in here."); else start();
   });
 }
-function joinPage(invite) {
+/** Back from Google or Microsoft. */
+async function finishLogin(info, ticket) {
+  const from = started(), name = NAMES[from?.provider];
+  if (!from) { signIn(info, "This sign-in was started in another tab or browser. Try again here."); return false; }
+  const send = (code = "") => post("/auth/finish", { ticket, secret: from.secret, code, device: deviceName() });
+  try {
+    const done = await send();
+    if (done.linked) { location.hash = "#/settings/security"; setTimeout(() => toast(`${name} is connected`), 600); }
+    if (done.waiting) { signIn(info, `You asked for an account with ${name}. Once the owner has approved it, the same button signs you in.`); return false; }
+    return true;
+  } catch (e) {
+    if (from.link) { location.hash = "#/settings/security"; setTimeout(() => toast(e.message), 600); return true; }
+    if (e.code !== "need_code") { signIn(info, e.message); return false; }
+  }
+  const code = input({ autocomplete: "one-time-code" });
+  gate("Two-factor login", [field("Two-factor code", code, "From your authenticator app, or a recovery code."), submitButton("Sign in")], async () => { await send(code.value); start(); });
+  return false;
+}
+function joinPage(invite, providers) {
   const code = input({ value: invite }), name = input({ autocomplete: "name", autocapitalize: "words" }), user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "new-password", minLength: 10 });
   gate("Join this cloud", [field("Invite code", code), field("Your name", name), field("Username", user, "No spaces. Letters, digits, dots, dashes and underscores work."), field("Password", password, "At least 10 characters"),
-    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => { location.hash = ""; start(); } }, "I already have an account"))],
+    el("div", { class: "col tight" }, submitButton("Create account"), el("button", { class: "link-btn", type: "button", onclick: () => { location.hash = ""; start(); } }, "I already have an account")), providerButtons(providers, () => ({ invite: code.value }))].filter(Boolean),
   async () => { await post("/join", { invite: code.value, display_name: name.value, username: user.value, password: password.value, device: deviceName() }); location.hash = ""; start(); });
 }
 function setupPage() {
@@ -78,7 +97,7 @@ function setupPage() {
 }
 
 async function start() {
-  const wanted = /^#(join|pair)=(.+)$/.exec(location.hash);
+  const wanted = /^#(join|pair|login)=(.+)$/.exec(location.hash);
   try {
     const info = await get("/info");
     document.title = info.name;
@@ -87,7 +106,11 @@ async function start() {
       history.replaceState(null, "", "/"); // the code works once and shouldn't stay in the history
       await post("/pair", { code: decodeURIComponent(wanted[2]), device: deviceName() });
     }
-    if (wanted?.[1] === "join") { joinPage(decodeURIComponent(wanted[2])); return; }
+    if (wanted?.[1] === "login") {
+      history.replaceState(null, "", "/");
+      if (!(await finishLogin(info, wanted[2]))) return;
+    }
+    if (wanted?.[1] === "join") { joinPage(decodeURIComponent(wanted[2]), info.providers); return; }
     try { me = await get("/me"); } catch (e) { if (e.code === "signed_out") { signIn(info); return; } throw e; }
     frame();
     open.add(me.root_id);

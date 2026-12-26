@@ -7,12 +7,13 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QColorDialog,
     QFileDialog,
+    QLabel,
     QProgressBar,
     QStackedWidget,
     QVBoxLayout,
@@ -24,6 +25,7 @@ from strontium.apps import system_id
 from strontium.client.api import ApiError
 
 from . import theme
+from .browser_login import NAMES, BrowserLogin
 from .dialogs import (
     FunnelPane,
     act,
@@ -36,6 +38,7 @@ from .dialogs import (
     quota_bytes,
     two_factor_setup,
 )
+from .tasks import message_of
 from .widgets import (
     DAYS,
     Attempts,
@@ -66,6 +69,18 @@ SIGNUP_HINTS = {
     "open": "Anyone who can open the sign-in page gets in, and sees the names of the others here. With Funnel set to anyone, that is the whole internet.",
     "off": "The sign-in page doesn't offer it.",
 }
+# The shortest way through each provider's own setup pages. The browser version has the same text.
+SETUP = {
+    "google": {"link": "https://console.cloud.google.com/auth/clients", "id": "Client ID", "secret": "Client secret", "steps": [
+        "Press Create client. If Google asks first, enter any app name and your email, and choose External.", "Choose Web application.",
+        "Under Authorized redirect URIs, add each address below.", "Press Create, and paste the client ID and the client secret here.",
+    ]},
+    "microsoft": {"link": "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade", "id": "Application (client) ID", "secret": "Client secret (Value)", "steps": [
+        "Enter any name, and choose the accounts option that includes personal Microsoft accounts.",
+        "Under Redirect URI choose Web and paste the first address below. Add the other one later under Authentication.",
+        "Press Register, and paste the Application (client) ID here.", "Under Certificates & secrets make a new client secret, and paste its Value here.",
+    ]},
+}  # fmt: skip
 FIRST_START = {
     "mac": "Open the ZIP and move the app to Applications. The first time, macOS says that it can't check the app, because no Apple account signed it. "
            "Close that message, open System Settings > Privacy & Security and press Open Anyway.",
@@ -74,6 +89,12 @@ FIRST_START = {
     "linux": "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. It needs a system from 2022 or later.",
 }  # fmt: skip
 COLOR_NAMES = {"green": "Green", "blue": "Blue", "violet": "Violet", "red": "Red", "orange": "Orange", "slate": "Slate"}
+
+
+def mark(provider: str) -> QLabel:
+    made = QLabel()
+    made.setPixmap(theme.logo(provider).pixmap(20, 20))
+    return made
 
 
 def dot(color: str, chosen: bool) -> QIcon:
@@ -168,7 +189,35 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         yield row(button("Save name", lambda: act(page.panes["profile"], lambda: client.patch("/me", display_name=name.text()), lambda _: changed()), "primary"), "stretch")
         yield label(f"{size_text(me['used'])} used" + (f" of {size_text(me['quota'])}" if me["quota"] is not None else ""), "muted")
 
-    def security(me):
+    def connected(ways):
+        """Google and Microsoft, for signing in with one click."""
+
+        def connect(provider: str) -> None:
+            def ok(answer: dict) -> None:
+                window.raise_()
+                window.activateWindow()
+                act(page.panes["security"], lambda: client.post("/auth/finish", **answer))
+
+            page.say("")
+            BrowserLogin(page.panes["security"], client, provider, ok, lambda e: page.say(message_of(e)), link=True)
+            window.toast("Sign in on the page that opened in your browser.")
+
+        lines = [label("Sign in with Google or Microsoft", "strong"),
+                 label("Connect your account to sign in with one click. If two-factor login is on here, its code is still asked for.", "muted", wrap=True)]  # fmt: skip
+        for p in ways["providers"]:
+            line = row(mark(p["id"]))
+            line.addLayout(col(label(p["name"]), label(p["email"] or ("Not connected" if p["here"] else "Needs a Funnel address"), "muted"), gap=2), 1)
+            if p["email"] is not None:
+                line.addWidget(button("Disconnect", lambda i=p["id"]: act(page.panes["security"], lambda: client.delete(f"/me/providers/{i}")), "danger"))
+            elif p["here"]:
+                line.addWidget(button("Connect", partial(connect, p["id"])))
+            lines.append(line)
+        return card(*lines)
+
+    def security(data):
+        me, ways = data
+        has = ways["has_password"]
+
         def turn_off(password: str) -> None:
             act(page.panes["security"], lambda: client.post("/me/2fa/off", password=password))
 
@@ -177,8 +226,8 @@ def sections(window, page: SettingsPage) -> list[tuple]:
 
         on = me["two_factor"]
         toggle = (
-            button("Turn off", lambda: ask(page, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True), "danger") if on
-            else button("Turn on", lambda: ask(page, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True), "primary")
+            button("Turn off", lambda: ask(page, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True) if has else turn_off(""), "danger") if on
+            else button("Turn on", lambda: ask(page, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True) if has else turn_on(""), "primary")
         )  # fmt: skip
         yield card(row((label("Two-factor login", "strong"), 1), label("On" if on else "Off", "pill-ok" if on else "pill-warn")),
                    label("Signing in also asks for a code from an authenticator app on your phone.", "muted", wrap=True), row(toggle, "stretch"))  # fmt: skip
@@ -190,11 +239,16 @@ def sections(window, page: SettingsPage) -> list[tuple]:
                 old.clear()
                 new.clear()
                 said.setText("Password changed.")
+                if not has:
+                    page.panes["security"].reload()
 
             page.attempt(lambda: client.post("/me/password", old=old.text(), new=new.text()), ok)
 
-        yield card(label("Change password", "strong"), field("Current password", old),
-                   field("New password", new, "At least 10 characters. Your other devices are signed out."), row(button("Change password", change), said, "stretch"))  # fmt: skip
+        yield card(label("Change password" if has else "Set a password", "strong"),
+                   field("Current password", old) if has else label("You don't need one, but it also lets you sign in without Google or Microsoft.", "muted", wrap=True),
+                   field("New password", new, "At least 10 characters. Your other devices are signed out."), row(button("Change password" if has else "Set password", change), said, "stretch"))  # fmt: skip
+        if ways["providers"]:
+            yield connected(ways)
 
     def devices(sessions):
         yield card(row((label("Connect a phone or another device", "strong"), 1), button("Show code", lambda: pair_dialog(page, client), "primary", "phone")),
@@ -228,7 +282,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             lines = [row((label("Waiting for approval", "strong"), 1), every if len(waiting) > 2 else None)]
             for w in waiting:
                 line = row(avatar_label(w["display_name"]))
-                line.addLayout(col(label(w["display_name"], "strong"), label(f"{w['username']}. Asked {when(w['created_at'])}{', from outside your home' if w['outside'] else ''}", "muted"), gap=2), 1)
+                line.addLayout(col(label(w["display_name"], "strong"), label(f"{w['email'] + ', with ' + NAMES[w['provider']] if w['provider'] else w['username']}. Asked {when(w['created_at'])}{', from outside your home' if w['outside'] else ''}", "muted"), gap=2), 1)
                 line.addWidget(button("Decline", lambda i=w["id"]: done(lambda: client.delete(f"/admin/signups/{i}")), "danger"))
                 line.addWidget(button("Approve", lambda i=w["id"]: done(lambda: client.post(f"/admin/signups/{i}/approve")), "primary"))
                 lines.append(line)
@@ -331,6 +385,29 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         yield label("The app connects to this server by itself. If you change it, the app first shows the other server's name and asks if it's the right one.", "muted", wrap=True)
         yield row(button("Change server", window.change_wanted.emit, "primary"), "stretch")
 
+    def providers(data):
+        yield label("Lets people press Continue with Google or Continue with Microsoft. Someone you approved gets straight in. Someone new waits under People until you approve them.", wrap=True)
+        if not data["outside"]:
+            yield label("For now the buttons only show on this computer. For other devices, turn on Funnel first: Google and Microsoft don't accept a home network address.", "muted", wrap=True)
+        for p in data["providers"]:
+            yield provider_setup(p)
+
+    def provider_setup(p):
+        pane, how = page.panes["providers"], SETUP[p["id"]]
+        name, secret = text_input(p["client_id"]), text_input(password=True, hint="Saved. Leave empty to keep it" if p["on"] else "")
+        save = lambda: act(pane, lambda: client.put(f"/admin/providers/{p['id']}", client_id=name.text(), secret=secret.text()))  # noqa: E731
+        off = lambda: confirm(  # noqa: E731
+            page, f"Turn off {p['name']}?", f"People can't sign in with {p['name']} any more. Those without a password need a new one from you, under People.",
+            "Turn off", lambda: act(pane, lambda: client.delete(f"/admin/providers/{p['id']}")),
+        )  # fmt: skip
+        steps = [f"1. Open {p['name']}'s page and sign in.", *(f"{i}. {text}" for i, text in enumerate(how["steps"], 2))]
+        return card(
+            row(mark(p["id"]), (label(p["name"], "strong"), 1), label("On" if p["on"] else "Off", "pill-ok" if p["on"] else "pill")),
+            label("\n".join(steps), wrap=True), row(button(f"Open {p['name']}'s page", lambda: QDesktopServices.openUrl(QUrl(how["link"])), icon="globe"), "stretch"),
+            *(copy_row(a) for a in p["addresses"]), field(how["id"], name), field(how["secret"], secret),
+            row(button("Save" if p["on"] else "Check and turn on", save, "primary"), button("Turn off", off, "danger") if p["on"] else None, "stretch"),
+        )  # fmt: skip
+
     def installs(found):
         this = system_id()
         yield label("Install Strontium Cloud as an app on another computer. It comes from your own cloud, and updates itself.", "muted", wrap=True)
@@ -358,7 +435,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
     owner = me["role"] == "owner"
     made = [
         add("You", "profile", "user", "Profile", Pane(get_me, account)),
-        add("You", "security", "lock", "Password and security", Pane(get_me, security)),
+        add("You", "security", "lock", "Password and security", Pane(lambda: (client.get("/me"), client.get("/me/providers")), security)),
         add("You", "devices", "laptop", "Devices", Pane(lambda: client.get("/me/sessions"), devices)),
         add("You", "apps", "phone", "Phone and app sync", Pane(get_me, apps)),
     ]
@@ -377,6 +454,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             add("Server", "storage", "disk", "Storage folder", StoragePane(client, page)),
             add("Server", "people", "people", "People", Pane(lambda: (client.get("/admin/users"), client.get("/admin/signups")), people)),
             add("Server", "invites", "plus", "Invites", Pane(lambda: (client.get("/admin/invites"), client.get("/admin/signups")), invites)),
+            add("Server", "providers", "key", "Google and Microsoft", Pane(lambda: client.get("/admin/providers"), providers)),
             add("Server", "groups", "people", "Groups", groups_pane(client, me)),
             add("Server", "funnel", "globe", "Funnel", FunnelPane(client, changed)),
         ]

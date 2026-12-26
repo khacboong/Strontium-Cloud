@@ -105,7 +105,7 @@ def try_out(new: Path, version: str) -> None:
     with tempfile.TemporaryDirectory(prefix="strontium-") as tmp:
         answer = Path(tmp) / "version"
         try:
-            done = subprocess.run([str(apps.program(new)), "--self-test", str(answer)], env=environment(), timeout=120, stdin=subprocess.DEVNULL)
+            done = subprocess.run([str(apps.program(new)), "--self-test", str(answer)], env=environment(), timeout=90, stdin=subprocess.DEVNULL)
             works = done.returncode == 0 and answer.read_text("utf-8") == version
         except (OSError, subprocess.TimeoutExpired) as e:
             log.warning("%s", e)

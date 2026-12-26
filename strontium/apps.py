@@ -160,7 +160,8 @@ def source_stamp(root: Path) -> str:
     """The same for the same program code, so parts that were built elsewhere can be compared with it."""
     digest, server = hashlib.sha256(), root / "strontium" / "server"
     files = [p for p in (root / "strontium").rglob("*.py") if server not in p.parents and p.name != "host.py"]
-    for path in sorted([*files, root / "strontium/web/icons.json", root / "strontium/web/logo.svg"], key=lambda p: p.as_posix()):
+    files += [root / "strontium" / "web" / name for name in ("icons.json", "logo.svg", "google.svg", "microsoft.svg")]
+    for path in sorted(files, key=lambda p: p.as_posix()):
         content = path.read_bytes().replace(b"\r\n", b"\n")
         digest.update(f"{path.relative_to(root).as_posix()} {len(content)}\n".encode() + content)
     return digest.hexdigest()

@@ -18,10 +18,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from strontium.client.api import ApiError, CloudClient, probe
+from strontium.client.api import ApiError, Cancelled, CloudClient, probe
 from strontium.common import fingerprint
 
 from . import theme
+from .browser_login import NAMES, BrowserLogin
 from .dialogs import this_device
 from .settings import choose_storage
 from .tasks import message_of, run
@@ -193,6 +194,51 @@ class Gate(Attempts, QWidget):
         else:
             self.login(found)
 
+    def _providers(self, found: dict, invite: Callable[[], str] = lambda: "") -> list[QPushButton]:
+        """Google and Microsoft, if the owner has set them up."""
+        made = []
+        for name in found["info"].get("providers", []):
+            if name in NAMES:
+                made.append(button(f"  Continue with {NAMES[name]}", lambda name=name: self.browser(found, name, bare_code(invite()))))
+                made[-1].setIcon(theme.logo(name))
+        return made
+
+    def browser(self, found: dict, provider: str, invite: str = "") -> None:
+        self.submit = None
+        client = CloudClient(found["url"], found["cert"])
+
+        def over() -> None:
+            client.close()
+            self.window().raise_()
+            self.window().activateWindow()
+
+        def ok(answer: dict) -> None:
+            over()
+            self.waiting("Signing in")
+            self._finish(found, answer)
+
+        def failed(e: Exception) -> None:
+            over()
+            if not isinstance(e, Cancelled):
+                self.login(found, message_of(e))
+
+        tried = BrowserLogin(self.box, client, provider, ok, failed, invite)
+        self._page(f"Continue with {NAMES[provider]}", label("Sign in on the page that opened in your browser. This app goes on by itself.", "muted", wrap=True),
+                   row("stretch", button("Cancel", lambda: (tried.cancel.set(), self.login(found)))))  # fmt: skip
+
+    def _finish(self, found: dict, answer: dict) -> None:
+        """Trade the ticket for a sign-in, and ask for the two-factor code if the account has one."""
+
+        def failed(e: ApiError) -> None:
+            if e.code == "need_code":
+                code = text_input()
+                self._form(found, "Two-factor login", "/auth/finish", "Sign in", {"code": ("Two-factor code", code, "From your authenticator app, or a recovery code.")},
+                           [row(button("Back", lambda: self.login(found), "link"), "stretch")], fixed=answer)  # fmt: skip
+            else:
+                self.login(found, message_of(e))
+
+        self._send(found, "/auth/finish", answer, failed)
+
     def _send(self, found: dict, path: str, body: dict, failed: Callable) -> None:
         def work() -> dict:
             client = CloudClient(found["url"], found["cert"])
@@ -203,14 +249,14 @@ class Gate(Attempts, QWidget):
 
         def ok(reply: dict) -> None:
             if reply.get("waiting"):
-                self.login(found, "Your account was created. Once the owner has approved it, you can sign in here.", good=True)
+                self.login(found, "You asked for an account. Once the owner has approved it, you can sign in here.", good=True)
             else:
                 self.signed_in.emit(found, reply["token"])
 
         run(self.box, work, ok, failed)
 
     def _form(self, found: dict, title: str, path: str, submit: str, entries: dict, extra: list,
-              late: QWidget | None = None, more: Callable | None = None, intro: QWidget | None = None) -> None:  # fmt: skip
+              late: QWidget | None = None, more: Callable | None = None, intro: QWidget | None = None, fixed: dict | None = None) -> None:  # fmt: skip
         """entries is {name in the request: (text, input, hint)}. late is a field that more() shows when it's needed."""
 
         late_inputs = late.findChildren(QLineEdit) if late else []
@@ -228,7 +274,7 @@ class Gate(Attempts, QWidget):
             body = {k: v[1].text() for k, v in entries.items()}
             if "invite" in body:
                 body["invite"] = bare_code(body["invite"])
-            self._send(found, path, {**body, **{w.objectName(): w.text() for w in late_inputs}}, failed)
+            self._send(found, path, {**(fixed or {}), **body, **{w.objectName(): w.text() for w in late_inputs}}, failed)
 
         go = self._submit(submit, send, *(v[1] for v in entries.values()), *late_inputs)
         self._page(title, intro, *(field(*v) for v in entries.values()), late, self._error(), go, *extra)
@@ -256,7 +302,7 @@ class Gate(Attempts, QWidget):
 
         new = button("Create an account", lambda: self.sign_up(found)) if found["info"].get("signup", "off") != "off" else None
         links = row(button("I have an invite code", lambda: self.join(found), "link"), "stretch", self._change())
-        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [new, links], code_box, failed, label(note, wrap=True) if good else None)
+        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [new, links, *self._providers(found)], code_box, failed, label(note, wrap=True) if good else None)
         if note and not good:
             self.say(note)
 
@@ -268,7 +314,7 @@ class Gate(Attempts, QWidget):
         }  # fmt: skip
         links = row(button("I already have an account", lambda: self.login(found), "link"), "stretch")
         note = label("The owner has to approve it before you can sign in.", "muted", wrap=True) if found["info"]["signup"] == "approve" else None
-        self._form(found, f"Create an account on {found['info']['name']}", "/signup", "Create account", entries, [links], intro=note)
+        self._form(found, f"Create an account on {found['info']['name']}", "/signup", "Create account", entries, [links, *self._providers(found)], intro=note)
 
     def join(self, found: dict, invite: str = "") -> None:
         entries = {
@@ -277,7 +323,7 @@ class Gate(Attempts, QWidget):
             "password": ("Password", text_input(password=True), "At least 10 characters"),
         }  # fmt: skip
         links = row(button("I already have an account", lambda: self.login(found), "link"), "stretch")
-        self._form(found, f"Join {found['info']['name']}", "/join", "Create account", entries, [links])
+        self._form(found, f"Join {found['info']['name']}", "/join", "Create account", entries, [links, *self._providers(found, entries["invite"][1].text)])
 
     def setup(self, found: dict) -> None:
         entries = {

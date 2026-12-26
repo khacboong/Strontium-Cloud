@@ -1,6 +1,7 @@
 // The settings page. Each section returns what goes on the page when it is opened.
 import { api, del, get, patch, post, put } from "./api.js";
 import { copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
+import { goTo, logo } from "./providers.js";
 import { addDownload } from "./transfers.js";
 import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, size, toast, when } from "./ui.js";
 
@@ -76,6 +77,27 @@ async function thisSystem() {
   return architecture === "x86" ? "mac-x64" : "mac-arm64";
 }
 
+/** The shortest way through each provider's own setup pages. */
+const STEPS = {
+  google: { link: "https://console.cloud.google.com/auth/clients", go: "Open Google's page and sign in", steps: ["Press Create client. If Google asks first, enter any app name and your email, and choose External.", "Choose Web application.", "Under Authorized redirect URIs, add each address below.", "Press Create, and paste the client ID and the client secret here."] },
+  microsoft: { link: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade", go: "Open Microsoft's page and sign in", steps: ["Enter any name, and choose the accounts option that includes personal Microsoft accounts.", "Under Redirect URI choose Web and paste the first address below. Add the other one later under Authentication.", "Press Register, and paste the Application (client) ID here.", "Under Certificates & secrets make a new client secret, and paste its Value here."] },
+};
+async function providersPane(reload) {
+  const { providers, outside } = await get("/admin/providers");
+  return [
+    el("p", {}, "Lets people press Continue with Google or Continue with Microsoft. Someone you approved gets straight in. Someone new waits under People until you approve them."),
+    !outside && el("p", { class: "muted" }, "For now the buttons only show on this computer. For other devices, turn on Funnel first: Google and Microsoft don't accept a home network address."),
+    providers.map((p) => {
+      const id = el("input", { value: p.client_id, autocomplete: "off" }), secret = el("input", { type: "password", autocomplete: "off", placeholder: p.on ? "Saved. Leave empty to keep it" : "" }), error = el("p", { class: "error small" }), how = STEPS[p.id];
+      return el("div", { class: "card" }, el("div", { class: "row" }, logo(p.id), el("h3", { class: "grow" }, p.name), el("span", { class: `pill ${p.on ? "ok" : ""}` }, p.on ? "On" : "Off")),
+        el("ol", { class: "steps" }, el("li", {}, el("a", { href: how.link, target: "_blank", rel: "noopener" }, how.go), "."), how.steps.map((t) => el("li", {}, t))),
+        p.addresses.map((a) => copyRow(a)), field(p.id === "google" ? "Client ID" : "Application (client) ID", id), field(p.id === "google" ? "Client secret" : "Client secret (Value)", secret), error,
+        el("div", { class: "row" }, button(p.on ? "Save" : "Check and turn on", () => attempt(async () => { await put(`/admin/providers/${p.id}`, { client_id: id.value, secret: secret.value }); toast(`${p.name} is on`); reload(); }, error), "primary"),
+          p.on && button("Turn off", async () => { if (await confirm(`Turn off ${p.name}?`, `People can't sign in with ${p.name} any more. Those without a password need a new one from you, under People.`, "Turn off")) await attempt(async () => { await del(`/admin/providers/${p.id}`); reload(); }); }, "danger")));
+    }),
+  ];
+}
+
 const installPane = (owner) => async () => {
   const [apps, here] = await Promise.all([get("/apps"), thisSystem()]);
   apps.sort((a, b) => (b.system === here) - (a.system === here));
@@ -111,22 +133,25 @@ export function settingsSections(me, refresh) {
     ];
   };
   const security = async (reload) => {
-    const now = await get("/me"), old = el("input", { type: "password", autocomplete: "current-password" }), fresh = el("input", { type: "password", autocomplete: "new-password" });
+    const [now, ways] = await Promise.all([get("/me"), get("/me/providers")]), has = ways.has_password, old = el("input", { type: "password", autocomplete: "current-password" }), fresh = el("input", { type: "password", autocomplete: "new-password" });
     const error = el("p", { class: "error small" });
     return [
       el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Two-factor login"), el("span", { class: `pill ${now.two_factor ? "ok" : "warn"}` }, now.two_factor ? "On" : "Off")),
         el("p", { class: "muted" }, "Signing in also asks for a code from an authenticator app on your phone."),
         now.two_factor
           ? button("Turn off", async () => {
-            const password = await ask("Turn off two-factor login", "Your password", "", "Turn off", "password");
-            if (password) await attempt(async () => { await post("/me/2fa/off", { password }); reload(); });
+            const password = has ? await ask("Turn off two-factor login", "Your password", "", "Turn off", "password") : "";
+            if (password || !has) await attempt(async () => { await post("/me/2fa/off", { password }); reload(); });
           }, "danger")
           : button("Turn on", async () => {
-            const password = await ask("Turn on two-factor login", "Your password", "", "Continue", "password");
-            if (password) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
+            const password = has ? await ask("Turn on two-factor login", "Your password", "", "Continue", "password") : "";
+            if (password || !has) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
           }, "primary")),
-      el("div", { class: "card" }, el("h3", {}, "Change password"), field("Current password", old), field("New password", fresh, "At least 10 characters. Your other devices are signed out."), error,
-        button("Change password", () => attempt(async () => { await post("/me/password", { old: old.value, new: fresh.value }); old.value = fresh.value = ""; toast("Password changed"); }, error))),
+      el("div", { class: "card" }, el("h3", {}, has ? "Change password" : "Set a password"), has ? field("Current password", old) : el("p", { class: "muted" }, "You don't need one, but it also lets you sign in without Google or Microsoft."), field("New password", fresh, "At least 10 characters. Your other devices are signed out."), error,
+        button(has ? "Change password" : "Set password", () => attempt(async () => { await post("/me/password", { old: old.value, new: fresh.value }); toast("Password changed"); reload(); }, error))),
+      ways.providers.length > 0 && el("div", { class: "card" }, el("h3", {}, "Sign in with Google or Microsoft"), el("p", { class: "muted" }, "Connect your account to sign in with one click. If two-factor login is on here, its code is still asked for."),
+        ways.providers.map((p) => el("div", { class: "row" }, logo(p.id), el("div", { class: "grow" }, el("div", {}, p.name), el("div", { class: "muted small cut" }, p.email || (p.here ? "Not connected" : "Open your cloud through its Funnel address to connect"))),
+          p.email !== null ? button("Disconnect", () => attempt(async () => { await del(`/me/providers/${p.id}`); reload(); }), "danger") : p.here && button("Connect", () => attempt(() => goTo(p.id, { link: true })))))),
     ];
   };
   const devices = async (reload) => {
@@ -160,7 +185,7 @@ export function settingsSections(me, refresh) {
     return [
       waiting.length > 0 && el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Waiting for approval"),
         waiting.length > 2 && button("Decline all", async () => { if (await confirm(`Decline all ${waiting.length}?`, "They can't sign in, and would have to ask again.", "Decline all")) await done(() => del("/admin/signups"), "Declined"); }, "danger")),
-      waiting.map((w) => el("div", { class: "row wrap" }, avatar(w), el("div", { class: "grow" }, el("strong", {}, w.display_name), el("div", { class: "muted small" }, `${w.username}. Asked ${when(w.created_at)}${w.outside ? ", from outside your home" : ""}`)),
+      waiting.map((w) => el("div", { class: "row wrap" }, avatar(w), el("div", { class: "grow" }, el("strong", {}, w.display_name), el("div", { class: "muted small" }, `${w.provider ? `${w.email}, with ${w.provider === "google" ? "Google" : "Microsoft"}` : w.username}. Asked ${when(w.created_at)}${w.outside ? ", from outside your home" : ""}`)),
         button("Decline", () => done(() => del(`/admin/signups/${w.id}`), "Declined"), "danger"), button("Approve", () => done(() => post(`/admin/signups/${w.id}/approve`), `${w.display_name} can sign in now`), "primary")))),
       el("div", { class: "card" }, el("h3", {}, "New accounts"), el("div", { class: "row wrap" }, field("Can people create an account?", pick), field("Storage limit for each in GB", limit)), about,
         button("Save", () => done(() => put("/admin/signups", { mode: pick.value, quota: limit.value ? Number(limit.value) * GB : null }), "Saved"), "primary")),
@@ -205,7 +230,7 @@ export function settingsSections(me, refresh) {
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
     [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Install the app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
-    owner && [server, "invites", "plus", "Invites", invites], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
+    owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];
   return list.filter(Boolean).map(([group, id, iconName, label, draw]) => ({ group, id, icon: iconName, label, draw }));
 }

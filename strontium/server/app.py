@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import dav, routes_accounts, routes_apps, routes_files, routes_sharing, routes_storage
+from . import dav, routes_accounts, routes_apps, routes_files, routes_login, routes_sharing, routes_storage
 from .context import Cloud
 from .files import CloudError
 
@@ -62,7 +62,7 @@ def create_app(cloud: Cloud) -> FastAPI:
         field = str(first["loc"][-1]) if first["loc"] else "request"
         return JSONResponse({"message": f"{field}: {first['msg']}", "code": "bad_request"}, 400)
 
-    for module in (routes_accounts, routes_apps, routes_files, routes_sharing, routes_storage, dav):
+    for module in (routes_accounts, routes_apps, routes_files, routes_login, routes_sharing, routes_storage, dav):
         app.include_router(module.router)
 
     @app.get("/")
@@ -148,6 +148,7 @@ class Gate:
                     "Cache-Control": "no-store" if scope["path"].startswith("/api") else "no-cache",
                 }
                 if self.funnel:
+                    extra["X-Robots-Tag"] = "noindex, nofollow"
                     extra["Strict-Transport-Security"] = "max-age=31536000"
                 for key, value in extra.items():
                     if key.lower().encode() not in present:

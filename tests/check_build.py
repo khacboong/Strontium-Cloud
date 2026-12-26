@@ -57,7 +57,7 @@ class Client:
     def opened(self, version: str) -> None:
         """Signed in already, so a finished start means that it reached the server and opened its window."""
         try:
-            wait(lambda: f"Strontium Cloud {version}," in self.text() and f"Signed in at {self.address}" in self.text(), 120)
+            wait(lambda: f"Strontium Cloud {version}," in self.text() and f"Signed in at {self.address}" in self.text(), 200)  # Windows shows a message about a broken program, until the time is up
             time.sleep(3)
             assert "Traceback" not in self.text(), "an error in the app"
             assert apps.read_build(self.app)["version"] == version

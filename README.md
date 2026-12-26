@@ -13,6 +13,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - [Open it on other devices](#open-it-on-other-devices)
 - [Build the client app](#build-the-client-app)
 - [Invite people and share](#invite-people-and-share)
+- [Let people sign in with Google or Microsoft](#let-people-sign-in-with-google-or-microsoft)
 - [Select, move and download](#select-move-and-download)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
@@ -28,10 +29,11 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Previews for photos, videos, music, PDFs, Office files, text and code
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
-- Accounts with 30 GB each (you can change it), sign-up with your approval, two-factor login and groups, plus shared drives
+- Accounts with 30 GB each (you can change it), sign-up with your approval, sign-in with Google or Microsoft, two-factor login and groups, plus shared drives
 - Sharing with people, with keys, or with public links that can have a password and an end date
 - Folder sync and photo backup in the desktop app
 - Light and dark mode, and a color of your choice
+- Apps for Mac, Windows and Linux that people install from Settings, and that update themselves from your server
 - One storage folder that you choose, and can move to another folder or disk later
 - Every upload is checked: the server compares the SHA-256 of what arrived with the original. Uploaded folders travel as one ZIP and are unpacked on the server. Downloads are checked too.
 
@@ -134,7 +136,8 @@ The client is the desktop app for everyone else. It has no server inside and doe
 
 1. Start the server, so that it can be checked.
 2. Open a second terminal in the project folder and run `./start.sh build` (Windows: `start.bat build`).
-3. Answer two questions: **may people change the server address**, and **what is the address**. It contacts the server, shows its name and asks if that's the right one.
+3. Answer the questions: **may people change the server address**, **what is the address**, and **which version** this is. It contacts the server, shows its name and asks if that's the right one.
+4. Say yes to **Put version … on your server now?** People then find the app in their browser under **Settings > Install the app**.
 
 The finished app is in the `dist` folder. What it does the first time depends on your answers:
 
@@ -152,9 +155,22 @@ After that it connects by itself. If changing is allowed, **Change server** is u
 - A home network address such as `https://192.168.1.20:8765` works on your Wi-Fi. Reserve it in your router, or it may change.
 - A Tailscale [Funnel](#reach-it-from-anywhere-with-funnel) address works everywhere and stays the same.
 
-The app is built for the system you build it on: build on Windows for Windows, and on a Mac for Macs with the same kind of chip. It isn't signed, so macOS and Windows warn the first time. On a Mac, open **System Settings > Privacy & Security** and press **Open Anyway**.
+**Windows and Linux:** an app can only be built on its own system. GitHub builds those two from the same code, without your address in them. `./start.sh build` downloads them, adds your address and version on your computer, and puts them on your server too. This works once this project's `main` branch on GitHub has the same code as your folder. If the code differs, it says so and leaves them out, and **Install the app** shows *Not available yet* or keeps the last version. For Macs with an Intel chip, build on such a Mac.
 
-Without questions: `./start.sh build --address https://192.168.1.20:8765 --no-change --yes`
+**The first start shows a warning,** because no paid Apple or Microsoft certificate signed the app. On a Mac, open **System Settings > Privacy & Security** and press **Open Anyway**. On Windows, press **More info**, then **Run anyway**. The page where people install it says this too. Updates don't show it again.
+
+### Updates
+
+The client asks its own cloud server for a newer version **at every start**. If there is one, it downloads it, checks it, and restarts by itself. **Later** skips it until the next start. To give everyone a new version, run `./start.sh build` again, press Enter for the next number, and put it on your server.
+
+- **Versions** have three numbers from 0 to 99, such as `0.0.1`. A first number of 0 means a test version. After `0.0.9` comes `0.0.10`, and after `0.0.99` comes `0.1.0`. Apps only take a higher version, never a lower one.
+- **Only you can make updates.** The first build makes a key in `update-key.pem`, next to the settings of the desktop app: `~/Library/Application Support/StrontiumCloud` on a Mac, `%LOCALAPPDATA%\StrontiumCloud` on Windows, `~/.local/share/strontium-cloud` on Linux. Apps refuse every update that wasn't signed with it, even from your own server. **Keep a copy of it somewhere safe and never share it.** Without it, everyone has to install the app again by hand.
+- **A failed update changes nothing.** The new version is started once as a test before it takes the place of the old one. If the download breaks off, is damaged, or the new version doesn't start, the old one goes on.
+- The address, whether it can be changed, and the sign-in stay as they were in the installed app. A build with another address therefore doesn't move people to it.
+- Without the server, or without a newer version, the app starts as always.
+- On the server's own computer, the app is started from the project folder and isn't updated this way.
+
+Without questions: `./start.sh build --address https://192.168.1.20:8765 --no-change --publish --yes`
 
 Locking the address keeps people from changing it by accident or in the app. It can't stop someone who takes the program apart on their own computer. What protects your files is that everyone has to sign in.
 
@@ -176,11 +192,23 @@ Under **Settings > People** you can also reset passwords and turn accounts off.
 
 People outside your home need Funnel set to **Anyone I share with**.
 
+## Let people sign in with Google or Microsoft
+
+Optional. Someone you already approved gets straight in with one click. Someone new waits under **Settings > People** until you approve them, unless you changed that rule. People who already have an account connect Google or Microsoft under **Settings > Password and security**. The same email address alone never opens an account.
+
+**You set it up once, on Google's and Microsoft's own pages.** Those pages give you an *ID* and a *secret*, which prove to them that the request comes from your cloud. Open **Settings > Google and Microsoft**. It has the five steps for each, the addresses to copy, and the two fields to paste into. The buttons appear after **Check and turn on** worked. Use one of them or both.
+
+- **For other devices, turn on [Funnel](#reach-it-from-anywhere-with-funnel) first.** Google and Microsoft send people back only to `localhost` or to a name with real HTTPS, never to a home address such as `192.168.1.20`. If your Funnel address changes, as it does with quick Cloudflare tunnels, add the new one on their pages.
+- **Microsoft** asks people without a work or school account to sign up for Azure first, which may ask for a payment card. Google doesn't.
+- **Warnings:** your cloud only asks for the name and the email address. Google shows its "unverified app" warning only to apps that want more than that. Its page may show your cloud's address instead of a name, and Microsoft's may say *unverified*, because only verified companies get rid of that. Browsers can still show a red "dangerous site" page for any private cloud with a sign-in page. That is decided by Google Safe Browsing, not by this project. If it happens, ask for a review in [Google Search Console](https://search.google.com/search-console). Your cloud tells search engines not to list it.
+- **Two-factor login:** the one on someone's Google or Microsoft account protects this way in. If they also turned on two-factor login here, its code is still asked for. **Require two-factor login from outside** also still applies, because Google and Microsoft don't reliably say whether they asked for a second step.
+- The secret stays in the server's database. It is never shown again, printed, or built into the client.
+
 ## Select, move and download
 
 - **Several files:** drag a box over them. In the list, start on an empty part of a row, because dragging a name or an icon moves the file. Hold Shift or Ctrl (Mac: Cmd) to add to what is selected. Ctrl+A selects everything. On a phone, hold one file, close the menu, then tap the others.
 - **Move them:** drag any selected file to a folder, and all of them go along.
-- **Downloads:** a panel opens with the status, the size so far and in total, the percentage, the speed and the time left, and with **Pause** and **Stop**. A click on a transfer shows or hides its details. Several files or a folder arrive as one ZIP. After a pause or a lost connection, a download continues where it stopped.
+- **Downloads:** a panel opens with the status, the size so far and in total, the percentage, the speed and the time left, and with **Pause** and **Stop**. A click on a transfer shows or hides its details. Several files or a folder arrive as one ZIP. After a pause or a lost connection, a download continues where it stopped. The panel closes by itself when everything is finished, and stays open after an error.
 
 In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A paused download is lost when you close the page or quit the app.
 
@@ -266,8 +294,8 @@ Files are stored under their checksums, not their names, so restore the whole fo
 - **No phone app.** Phones use the website, and a WebDAV app for automatic backup.
 - **Live editing is for text, Markdown and code.** Word, Excel and PowerPoint files open as previews. To change one, edit it in a synced folder.
 - Search looks inside text and Office files, but not inside PDFs or pictures.
-- On the server's computer, the app is started from the project folder. The client is a normal app, but has no installer and doesn't update itself.
-- Tested automatically on macOS. The tests also passed on Linux and Windows on 26 December 2026, but they don't run there for later changes. **Not tested yet:** the Windows start script and building the client on Windows, the tunnels with real Tailscale, Cloudflare and ngrok accounts, and real WebDAV phone apps.
+- On the server's computer, the app is started from the project folder. The client is a normal app in a ZIP, without an installer.
+- Every change is tested automatically on macOS. The built client and its updates are also tested on Windows and Linux. **Not tested yet:** the Windows start script, the tunnels with real Tailscale, Cloudflare and ngrok accounts, sign-in with real Google and Microsoft accounts, and real WebDAV phone apps.
 
 ## For developers
 

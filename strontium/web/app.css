@@ -58,7 +58,11 @@ select { width: auto; }
 /* signing in */
 .gate { height: 100%; overflow: auto; display: grid; place-items: center; padding: 24px 16px; }
 .gate form, .gate .box { width: min(400px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 32px; display: flex; flex-direction: column; gap: 16px; }
-.gate img { width: 48px; }
+.gate .logo, .logo { width: 18px; height: 18px; flex: none; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.gate form > img { width: 48px; }
 .link-btn { background: none; border: 0; padding: 4px 0; color: var(--accent); cursor: pointer; text-align: left; }
 .link-btn:hover { text-decoration: underline; }
 

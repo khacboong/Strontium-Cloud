@@ -192,7 +192,7 @@ def build(options: dict) -> Path:
         "--icon", str(icon), "--osx-bundle-identifier", "cloud.strontium.client", "--paths", str(HERE),
         "--distpath", str(OUT), "--workpath", str(WORK / "work"), "--specpath", str(WORK), "--add-data", f"{chosen}{os.pathsep}.",
     ]  # fmt: skip
-    for name in ("icons.json", "logo.svg"):
+    for name in ("icons.json", "logo.svg", "google.svg", "microsoft.svg"):
         command += ["--add-data", f"{web / name}{os.pathsep}strontium/web"]
     for name in LEFT_OUT:
         command += ["--exclude-module", name]

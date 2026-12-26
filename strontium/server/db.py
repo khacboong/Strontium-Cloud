@@ -40,6 +40,16 @@ CREATE TABLE IF NOT EXISTS recovery_codes (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     code_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS identities (          -- Google and Microsoft accounts that people sign in with
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,                    -- the provider's own id. Email addresses can change hands.
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    signup_id TEXT REFERENCES signups(id) ON DELETE CASCADE,  -- until the owner approves
+    email TEXT NOT NULL,                      -- only to show it
+    created_at REAL NOT NULL,
+    PRIMARY KEY (provider, subject)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,

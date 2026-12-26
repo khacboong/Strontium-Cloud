@@ -107,6 +107,16 @@ def icon(name: str, color: str = "text", size: int = 20) -> QIcon:
     return made
 
 
+def logo(name: str) -> QIcon:
+    """Google's or Microsoft's own mark, in its own colors."""
+    made = QPixmap(72, 72)
+    made.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(made)
+    QSvgRenderer(str(WEB / f"{name}.svg")).render(painter)
+    painter.end()
+    return QIcon(made)
+
+
 def app_icon() -> QIcon:
     made = QIcon()
     for size in (16, 24, 32, 48, 64, 128, 256):
