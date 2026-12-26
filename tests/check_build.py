@@ -152,6 +152,7 @@ def check_updates(tmp: Path, client: Client, made: Path, folder: Path) -> None:
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # the folder's name has letters that a Windows terminal may not know
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp, port = Path(tmp).resolve(), free_port()
         os.environ.update(STRONTIUM_HOME=str(tmp / "home"), STRONTIUM_DATA=str(tmp / "server"))
