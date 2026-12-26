@@ -2,6 +2,7 @@
 import { del, events, fitsInZip, get, patch, post, put, safeName, upload, zipFolder } from "./api.js";
 import { driveDialog, pairDialog, shareDialog } from "./dialogs.js";
 import { settingsSections } from "./settings.js";
+import { addDownload, addUpload, whenIdle } from "./transfers.js";
 import { nodeUrls, openPreview } from "./preview.js";
 import {
   ask, attempt, avatar, button, confirm, dialog, el, field, fullDate, icon, iconButton, menu, size, toast, typeIcon, typeOf, when,
@@ -310,7 +311,7 @@ function tools() {
 function drawFiles() {
   const list = sorted(), old = ui.files.querySelector(".scroll"), top = old?.scrollTop || 0, typing = document.activeElement === ui.search;
   const gridNow = asGrid || view.page === "photos";
-  const scroll = el("div", { class: `scroll ${gridNow ? "grid" : ""} ${view.page === "photos" ? "photos" : ""}`, tabindex: -1, onclick: (e) => { if (e.target === scroll) { picked.clear(); mark(); } },
+  const scroll = el("div", { class: `scroll ${gridNow ? "grid" : ""} ${view.page === "photos" ? "photos" : ""}`, tabindex: -1, onclick: (e) => { if (!e.target.closest(".item")) { picked.clear(); mark(); } },
     oncontextmenu: (e) => { if (e.target === scroll && folder && can(folder, "editor")) { e.preventDefault(); newMenu(e.clientX, e.clientY); } } });
   if (!list.length) scroll.append(emptyNote());
   else if (!gridNow) scroll.append(...list.map((n) => fileItem(n)));
@@ -319,6 +320,7 @@ function drawFiles() {
     const part = (label, items) => (items.length ? [el("h3", {}, label), el("div", { class: "cards" }, items.map((n) => fileItem(n, true)))] : []);
     scroll.append(...part("Folders", list.filter((n) => n.kind === "folder")), ...part("Files", list.filter((n) => n.kind === "file")));
   }
+  boxSelect(scroll, gridNow);
   ui.dock = el("div", { class: "dock", role: "toolbar", "aria-label": "Selected files", hidden: true });
   ui.files.replaceChildren(head(), tools(), scroll, ui.dock);
   if (typing) ui.search.focus();
@@ -364,11 +366,53 @@ function pick(n, e) {
   if (e.shiftKey && anchor) {
     const ids = [...ui.files.querySelectorAll(".item")].map((i) => i.dataset.id), [a, b] = [ids.indexOf(anchor), ids.indexOf(n.id)].sort((x, y) => x - y);
     picked = new Set(ids.slice(a, b + 1));
-  } else if (e.ctrlKey || e.metaKey) { picked.has(n.id) ? picked.delete(n.id) : picked.add(n.id); anchor = n.id; } else { picked = new Set([n.id]); anchor = n.id; }
+  } else if (e.ctrlKey || e.metaKey || (e.type === "click" && picked.size && matchMedia("(pointer: coarse)").matches)) { picked.has(n.id) ? picked.delete(n.id) : picked.add(n.id); anchor = n.id; } else { picked = new Set([n.id]); anchor = n.id; }
   mark();
 }
+const paint = () => { for (const item of ui.files.querySelectorAll(".item")) item.classList.toggle("on", picked.has(item.dataset.id)); };
+/** Dragging from an empty spot draws a box that selects. In the list, that is anywhere but the icon and the name. */
+function boxSelect(scroll, cards) {
+  scroll.addEventListener("pointerdown", (e) => {
+    if (e.button || e.pointerType !== "mouse" || e.offsetX > scroll.clientWidth && e.target === scroll) return;
+    const item = e.target.closest(".item");
+    if (e.target.closest("button") || (item && (picked.has(item.dataset.id) || cards || e.target.closest(".tile, b, .small")))) return;
+    const at = (p) => { const r = scroll.getBoundingClientRect(); return [p.clientX - r.left + scroll.scrollLeft, p.clientY - r.top + scroll.scrollTop]; };
+    const [x, y] = at(e), before = e.ctrlKey || e.metaKey || e.shiftKey ? new Set(picked) : new Set(), box = el("div", { class: "box" });
+    let last = e, frame = 0;
+    const stretch = () => {
+      const view = scroll.getBoundingClientRect(), over = last.clientY > view.bottom - 24 ? last.clientY - view.bottom + 24 : Math.min(0, last.clientY - view.top - 24);
+      if (over) scroll.scrollTop += Math.max(-18, Math.min(18, over));
+      const [a, b] = at(last), limit = Math.max(scroll.scrollHeight, scroll.clientHeight), bottom = Math.min(limit, Math.max(y, b)), top = Math.max(0, Math.min(y, b));
+      Object.assign(box.style, { left: `${Math.min(x, a)}px`, top: `${top}px`, width: `${Math.abs(a - x)}px`, height: `${bottom - top}px` });
+      const area = box.getBoundingClientRect();
+      picked = new Set(before);
+      for (const i of scroll.querySelectorAll(".item")) { const r = i.getBoundingClientRect(); if (r.left < area.right && r.right > area.left && r.top < area.bottom && r.bottom > area.top) picked.add(i.dataset.id); }
+      paint();
+      frame = requestAnimationFrame(stretch);
+    };
+    const move = (m) => {
+      last = m;
+      if (!frame && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) > 5) { scroll.append(box); stretch(); }
+    };
+    const noDrag = (d) => d.preventDefault(); // the row itself stays where it is
+    const end = () => {
+      removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+      scroll.removeEventListener("dragstart", noDrag, true);
+      if (!frame) return;
+      cancelAnimationFrame(frame);
+      box.remove();
+      const swallow = (c) => c.stopPropagation(); // the click that comes with letting go
+      addEventListener("click", swallow, true);
+      setTimeout(() => removeEventListener("click", swallow, true));
+      anchor = [...picked].at(-1) || null;
+      mark();
+    };
+    addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+    scroll.addEventListener("dragstart", noDrag, true);
+  });
+}
 function mark() {
-  for (const item of ui.files.querySelectorAll(".item")) item.classList.toggle("on", picked.has(item.dataset.id));
+  paint();
   const some = selection();
   if (!ui.dock) return;
   ui.dock.hidden = !some.length;
@@ -419,10 +463,8 @@ const trash = (ids) => change(async () => { for (const id of ids) await del(`/no
 const move = (ids, target) => change(async () => { for (const id of ids) if (id !== target.id) await patch(`/nodes/${id}`, { parent_id: target.id }); }, `Moved to ${target.name}`);
 function downloadNodes(some) {
   const href = some.length === 1 ? nodeUrls(some[0]).download : `/api/zip?ids=${some.map((n) => n.id).join(",")}`;
-  const a = el("a", { href, download: "" });
-  document.body.append(a);
-  a.click();
-  a.remove();
+  const [n] = some;
+  addDownload(some.length === 1 ? (n.kind === "file" ? n.name : `${n.name}.zip`) : "Strontium Cloud.zip", href);
 }
 function moveDialog(some) {
   let target = null;
@@ -447,7 +489,7 @@ function openNode(n) { if (view.page === "trash") { toast("Restore it from the t
 function openFile(n) {
   const files = sorted().filter((x) => x.kind === "file");
   preview = openPreview(files.includes(n) ? files : [n], n, {
-    urls: nodeUrls, live: true, onclose: () => { preview = null; refresh(true); },
+    urls: nodeUrls, live: true, save: (node) => downloadNodes([node]), onclose: () => { preview = null; refresh(true); },
     actions: (node, close) => [can(node, "manager") && iconButton("share", "Share", () => shareDialog(node, me)), iconButton("info", "Comments and details", () => { close(); picked = new Set([node.id]); showDetails = true; drawFiles(); drawDetails(); })].filter(Boolean),
   });
 }
@@ -537,7 +579,7 @@ async function comments(n) {
 }
 async function versions(n) {
   return (await get(`/nodes/${n.id}/versions`)).map((v) => el("div", { class: "row" }, el("div", { class: "grow" }, el("div", {}, fullDate(v.created_at)), el("div", { class: "muted small" }, [v.number === n.version && "Current version", v.by, size(v.size), v.note].filter(Boolean).join(", "))),
-    el("a", { class: "iconbtn", href: `/api/nodes/${n.id}/content?version=${v.number}&download=true`, download: "", title: "Download this version", "aria-label": "Download this version" }, icon("download")),
+    iconButton("download", "Download this version", () => addDownload(n.name.replace(/(\.[^.]*)?$/, (ext) => ` (version ${v.number})${ext}`), `/api/nodes/${n.id}/content?version=${v.number}&download=true`)),
     can(n, "editor") && v.number !== n.version && iconButton("restore", "Restore this version", () => change(() => post(`/nodes/${n.id}/versions/${v.number}/restore`), "Version restored"))));
 }
 async function activity(n) {
@@ -546,57 +588,17 @@ async function activity(n) {
 
 // ---- uploads ------------------------------------------------------------------------
 
-const transfers = [];
-let active = 0;
-function drawTransfers() {
-  ui.transfers?.remove();
-  if (!transfers.length) return;
-  const busy = transfers.filter((t) => t.state === "busy" || t.state === "waiting").length;
-  ui.transfers = el("section", { class: "transfers", "aria-label": "Uploads" }, el("header", {}, el("span", { class: "grow" }, busy ? `Uploading ${busy} of ${transfers.length}` : "Uploads finished"), !busy && iconButton("close", "Close", () => { transfers.length = 0; drawTransfers(); })),
-    el("ul", {}, transfers.map((t) => {
-      const fill = el("i"), text = el("span", { class: `small ${t.state === "error" ? "error" : "muted"}` });
-      t.draw = () => { fill.style.width = `${Math.round(t.part * 100)}%`; text.textContent = t.state === "busy" ? t.step : { waiting: "Waiting", done: "Done and checked", error: t.message }[t.state]; };
-      t.draw();
-      return el("li", {}, el("span", { class: "cut" }, t.name), ["busy", "waiting"].includes(t.state) ? iconButton("close", `Cancel ${t.name}`, () => { t.stop.abort(); if (t.state === "waiting") { transfers.splice(transfers.indexOf(t), 1); drawTransfers(); } }) : icon(t.state === "done" ? "check" : "info", t.state === "error" ? "error" : ""),
-        t.state !== "done" && el("div", { class: "meter" }, fill), text);
-    })));
-  document.body.append(ui.transfers);
-}
-function queue(name, work) {
-  transfers.push({ name, work, state: "waiting", part: 0, step: "Uploading", stop: new AbortController() });
-  drawTransfers();
-  pump();
-}
-async function pump() {
-  while (active < 3) {
-    const t = transfers.find((x) => x.state === "waiting");
-    if (!t) return;
-    active++;
-    t.state = "busy";
-    drawTransfers();
-    (async () => {
-      try { await t.work(t, (part, step) => { t.part = part; if (step) t.step = step; t.draw?.(); }); t.state = "done"; } catch (e) {
-        t.state = "error";
-        t.message = e.name === "AbortError" ? "Cancelled" : e.message;
-      }
-      active--;
-      drawTransfers();
-      if (!transfers.some((x) => x.state === "waiting") && !active) { await refresh(true); }
-      pump();
-    })();
-  }
-}
-addEventListener("beforeunload", (e) => { if (active) e.preventDefault(); });
-
+whenIdle(() => refresh(true));
 function uploadFile(file, parent, options = {}) {
-  queue(file.name, (t, progress) => upload(file, { parent_id: parent, name: safeName(file.name), modified_at: Math.max(0, file.lastModified / 1000), ...options }, progress, t.stop.signal));
+  addUpload(file.name, file.size, (progress, signal) => upload(file, { parent_id: parent, name: safeName(file.name), modified_at: Math.max(0, file.lastModified / 1000), ...options }, progress, signal));
 }
 /** Zip, send, and let the server unpack. Folders too large for a plain ZIP go file by file. */
 function uploadFolder(name, files, folders, parent) {
-  queue(name, async (t, progress) => {
+  const total = files.reduce((n, f) => n + f.file.size, 0) || 1;
+  addUpload(name, total, async (progress, signal) => {
     if (fitsInZip(files, folders)) {
-      const zip = await zipFolder(files, folders, (p) => progress(p * 0.3, "Packing"), t.stop.signal);
-      await upload(zip, { parent_id: parent, name: safeName(name), unpack: true }, (p) => progress(0.3 + p * 0.7, p < 1 ? "Uploading" : "Unpacking on the server"), t.stop.signal);
+      const zip = await zipFolder(files, folders, (p) => progress(p * 0.3, "Packing"), signal);
+      await upload(zip, { parent_id: parent, name: safeName(name), unpack: true }, (p) => progress(0.3 + p * 0.7, p < 1 ? "Uploading" : "Unpacking on the server"), signal);
       return;
     }
     const made = new Map([["", (await post("/folders", { parent_id: parent, name: safeName(name), exist_ok: true })).id]]);
@@ -605,11 +607,10 @@ function uploadFolder(name, files, folders, parent) {
       return made.get(path);
     };
     for (const f of folders) await folderFor(f);
-    const total = files.reduce((n, f) => n + f.file.size, 0) || 1;
     let done = 0;
     for (const { path, file } of files) {
       const cut = path.lastIndexOf("/");
-      await upload(file, { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), modified_at: file.lastModified / 1000 }, (p) => progress((done + p * file.size) / total), t.stop.signal);
+      await upload(file, { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), modified_at: file.lastModified / 1000 }, (p) => progress((done + p * file.size) / total), signal);
       done += file.size;
     }
   });

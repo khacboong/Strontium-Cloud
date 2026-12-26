@@ -293,7 +293,7 @@ def public_content(token: str, request: Request, node: str | None = None, downlo
     cloud = cloud_of(request)
     item = linked_node(cloud, open_link(request, token), node)
     if item["kind"] == "folder":
-        return zip_response(cloud, [item["id"]], item["name"])
+        return zip_response(cloud, request, [item["id"]], item["name"])
     return serve(cloud.files.blob(item["sha256"]), item["name"], item["mime"], item["sha256"], download)
 
 

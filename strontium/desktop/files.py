@@ -5,10 +5,26 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QItemSelection,
+    QItemSelectionModel,
+    QMimeData,
+    QModelIndex,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
+    QFrame,
     QHeaderView,
     QListView,
     QStyle,
@@ -195,6 +211,10 @@ class Delegate(QStyledItemDelegate):
         self.draw(painter, area, node, model, option)
         painter.restore()
 
+    def holds(self, area: QRect, index: QModelIndex, at: QPoint) -> bool:
+        """Whether dragging from here moves the item. Dragging from anywhere else draws a box."""
+        return True
+
     def words(self, painter: QPainter, option, area: QRectF, node: dict, page: str) -> None:
         """The name, and under it when it changed and by whom."""
         marks = marks_of(node)
@@ -218,6 +238,13 @@ class Delegate(QStyledItemDelegate):
 class RowDelegate(Delegate):
     side = 16
 
+    def holds(self, area: QRect, index: QModelIndex, at: QPoint) -> bool:
+        node, font = index.data(NODE), QFont(self.parent().font())
+        small = QFontMetrics(font).horizontalAdvance(subline(node, index.model().page))
+        font.setWeight(QFont.Weight.DemiBold)
+        words = max(small, QFontMetrics(font).horizontalAdvance(node["name"]))
+        return area.left() + self.side <= at.x() <= area.left() + self.side + 66 + words
+
     def draw(self, painter: QPainter, area: QRectF, node: dict, model: FileModel, option) -> None:
         draw_tile(painter, QRectF(area.left() + 10, area.center().y() - 18, 37, 37), node, model, 20)
         size = 84 if area.width() > 420 else 0
@@ -234,10 +261,18 @@ class CardDelegate(Delegate):
         self.words(painter, option, QRectF(area.left() + 12, area.bottom() - 50, area.width() - 22, 44), node, model.page)
 
 
-class Drops:
-    """Shared by both views: things can be dropped on a folder, or on the open folder."""
+class Behavior:
+    """Shared by both views: selecting with a box, and dropping things on a folder or on the open folder."""
 
     def prepare(self) -> None:
+        self.press: QPoint | None = None  # where a box could start, in the scrolled contents
+        self.before: set[int] = set()  # rows that stay selected next to the box
+        self.box = QFrame(self.viewport())
+        self.box.setObjectName("box")
+        self.box.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.box.hide()
+        self.edge = QTimer(self, interval=25)
+        self.edge.timeout.connect(self._scroll_on)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setDragEnabled(True)
@@ -247,6 +282,61 @@ class Drops:
         self.setMouseTracking(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.setAccessibleName("Files")
+
+    def _shift(self) -> QPoint:
+        return QPoint(self.horizontalOffset(), self.verticalOffset())
+
+    def _rows(self) -> set[int]:
+        return {i.row() for i in self.selectionModel().selectedRows(0)}
+
+    def mousePressEvent(self, event) -> None:
+        at = event.position().toPoint()
+        index = self.indexAt(at)
+        self.press = None
+        if event.button() == Qt.MouseButton.LeftButton:
+            chosen = index.isValid() and index.row() in self._rows()
+            if not chosen and not (index.isValid() and self.itemDelegate().holds(self.visualRect(index), index, at)):
+                self.press = at + self._shift()
+                adds = event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+                self.before = self._rows() if adds else set()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.press is None or not event.buttons() & Qt.MouseButton.LeftButton:
+            super().mouseMoveEvent(event)
+            return
+        at = event.position().toPoint()
+        if self.box.isVisible() or (at + self._shift() - self.press).manhattanLength() >= QApplication.startDragDistance():
+            self._stretch(at)
+            view = self.viewport().rect()
+            self.edge.start() if at.y() < view.top() + 24 or at.y() > view.bottom() - 24 else self.edge.stop()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self.press = None
+        self.edge.stop()
+        self.box.hide()
+        super().mouseReleaseEvent(event)
+
+    def _stretch(self, at: QPoint) -> None:
+        """Select what the box touches."""
+        area = QRect(self.press - self._shift(), at).normalized()
+        self.box.setGeometry(area)
+        self.box.show()
+        chosen, model = QItemSelection(), self.model()
+        rows = {r for r in range(model.rowCount()) if self.visualRect(model.index(r, 0)).intersects(area)} | self.before
+        if rows == self._rows():
+            return
+        for row in rows:
+            chosen.select(model.index(row, 0), model.index(row, 0))
+        flags = QItemSelectionModel.SelectionFlag
+        self.selectionModel().select(chosen, flags.ClearAndSelect | flags.Rows)
+
+    def _scroll_on(self) -> None:
+        at, bar = self.viewport().mapFromGlobal(QCursor.pos()), self.verticalScrollBar()
+        view = self.viewport().rect()
+        over = at.y() - (view.bottom() - 24) if at.y() > view.center().y() else at.y() - (view.top() + 24)
+        bar.setValue(bar.value() + max(-30, min(30, over)))
+        self._stretch(at)
 
     def _target(self, event) -> dict | None:
         """The folder under the pointer, or {} for the open folder."""
@@ -283,7 +373,7 @@ class Drops:
             self.viewport().update()
 
 
-class ListView(Drops, QTreeView):
+class ListView(Behavior, QTreeView):
     dropped = Signal(list, list, dict)
 
     def __init__(self, model: FileModel):
@@ -293,7 +383,7 @@ class ListView(Drops, QTreeView):
         self.setUniformRowHeights(True)
         self.setHeaderHidden(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setAllColumnsShowFocus(True)
+        self.setAllColumnsShowFocus(False)
         self.setItemDelegate(RowDelegate(self))
         self.setModel(model)
         self.prepare()
@@ -302,7 +392,7 @@ class ListView(Drops, QTreeView):
             self.setColumnHidden(column, True)  # the delegate draws the whole row
 
 
-class GridView(Drops, QListView):
+class GridView(Behavior, QListView):
     dropped = Signal(list, list, dict)
 
     def __init__(self, model: FileModel):

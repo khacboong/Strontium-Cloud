@@ -9,9 +9,18 @@ pytest.importorskip("PySide6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from conftest import PASSWORD, free_port  # noqa: E402
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QDropEvent  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QFileDialog, QLabel, QLineEdit  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QDropEvent, QMouseEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractButton,
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QLabel,
+    QLineEdit,
+    QRadioButton,
+)
 
 from strontium.client.api import CloudClient  # noqa: E402
 from strontium.desktop import app as desktop_app  # noqa: E402
@@ -275,13 +284,82 @@ def test_folder_goes_up_and_comes_back(window, tmp_path):
     assert target.read_bytes() == big.read_bytes()
 
 
+def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
+    source = tmp_path / "film.bin"
+    source.write_bytes(os.urandom(150_000_000))
+    window.upload([source], window.folder["id"])
+    wait(lambda: names(window) == ["film.bin"], 40)
+    window.transfers._close()
+    target, box = tmp_path / "back.bin", window.transfers
+    window.transfers.download(window.model.nodes, target)
+    line, t = box.rows[0], box.items[0]
+    assert line.is_open and shown(box, QAbstractButton, "Pause")
+    wait(lambda: t.done)
+    shown(line, QAbstractButton, "Pause")[0].click()
+    wait(lambda: line.values["Status"].full == "Paused")
+    time.sleep(0.2)
+    done = t.done
+    time.sleep(0.4)
+    assert t.done == done < t.total == 150_000_000 and window.transfers.busy
+    wait(lambda: line.values["Downloaded"].full.endswith(f"of 150 MB ({done * 100 // t.total}%)"))
+    assert line.values["Saved in"].full == str(tmp_path) and not target.exists()
+    shown(line, QAbstractButton, "Resume")[0].click()
+    shown(line, QAbstractButton, "Stop")[0].click()
+    wait(lambda: line.values["Status"].full == "Stopped")
+    assert not target.exists() and not list(tmp_path.glob(".strontium*"))
+    shown(line, QAbstractButton, "Try again")[0].click()
+    wait(lambda: line.values["Status"].full == "Done and checked", 30)
+    assert target.stat().st_size == 150_000_000 and shown(line, QAbstractButton, "Open its folder")
+
+
+def drag(view, start, end, keys=Qt.KeyboardModifier.NoModifier):
+    port = view.viewport()
+    QTest.mousePress(port, Qt.MouseButton.LeftButton, keys, start)
+    for step in range(1, 6):
+        at = start + (end - start) * step / 5
+        event = QMouseEvent(QEvent.Type.MouseMove, QPointF(at), port.mapToGlobal(QPointF(at)), Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, keys)
+        QApplication.sendEvent(port, event)
+    QTest.mouseRelease(port, Qt.MouseButton.LeftButton, keys, end)
+
+
+@pytest.mark.parametrize("grid", [False, True])
+def test_box_selects_several(window, grid):
+    for n in range(6):
+        window.client.post("/files", parent_id=window.folder["id"], name=f"{n}.txt")
+    window.refresh()
+    wait(lambda: len(names(window)) == 6)
+    window._look(grid)
+    view = wait(lambda: window.grid if grid and window.grid.isVisible() else window.list if window.list.isVisible() else None)
+    QCoreApplication.processEvents()
+    area = lambda n: view.visualRect(window.model.index(n, 0))  # noqa: E731
+    chosen = lambda: sorted(n["name"] for n in window.selection())  # noqa: E731
+    if grid:
+        drag(view, QPoint(view.viewport().width() - 2, area(5).bottom() + 40), area(0).center())
+        assert len(chosen()) == 6
+        return
+    empty = lambda n: QPoint(area(n).right() - 40, area(n).center().y())  # noqa: E731
+    drag(view, empty(1), empty(3))
+    assert chosen() == ["1.txt", "2.txt", "3.txt"] and not view.box.isVisible()
+    drag(view, empty(5), empty(5) + QPoint(-30, 5), Qt.KeyboardModifier.ControlModifier)
+    assert chosen() == ["1.txt", "2.txt", "3.txt", "5.txt"]
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, empty(0))
+    assert chosen() == ["0.txt"]
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, empty(2))
+    assert chosen() == ["0.txt", "1.txt", "2.txt"]
+
+    started = []
+    view.startDrag = lambda actions: started.append(chosen())  # moving files still works, with all that are selected
+    drag(view, area(1).topLeft() + QPoint(40, 20), empty(4))
+    assert started and started[0] == ["0.txt", "1.txt", "2.txt"]
+
+
 def test_cancelled_upload_leaves_nothing(window, tmp_path):
     big = tmp_path / "big.bin"
     big.write_bytes(os.urandom(60_000_000))
     window.upload([big], window.folder["id"])
     window.transfers.stop_all()
     wait(lambda: not window.transfers.busy)
-    assert window.transfers.items[0].message == "Cancelled"
+    assert window.transfers.items[0].message == "Stopped"
     assert window.client.get(f"/nodes/{window.folder['id']}/children") == []
 
 
@@ -356,6 +434,24 @@ def test_settings_pages_and_colors(window):
     wait(lambda: Config()["color"] == "violet")
     desktop.window.pages["folder"].click()
     wait(lambda: desktop.window.nodes and desktop.window.files.isVisible())
+
+
+def test_funnel_page_applies_and_shows_errors(window):
+    window.open_settings("funnel")
+    page = window.settings
+    wait(lambda: shown(page, QRadioButton))
+    choose = lambda name: next(b for b in shown(page, QRadioButton) if b.accessibleName() == name).click()  # noqa: E731
+    choose("My devices")
+    choose("My own tunnel or proxy")
+    press(page, "Apply")
+    wait(lambda: page.error.isVisible() and page.error.text())
+    fill(page, public_address="https://cloud.example.com")
+    press(page, "Apply")
+    wait(lambda: window.client.get("/admin/funnel")["custom_url"] == "https://cloud.example.com")
+    wait(lambda: not page.error.isVisible())
+    choose("Home network only")
+    press(page, "Apply")
+    wait(lambda: window.client.get("/admin/funnel")["access"] == "home")
 
 
 @pytest.mark.parametrize("color", [*theme.COLORS, "#ffff00", "#000000", "#ffffff"])

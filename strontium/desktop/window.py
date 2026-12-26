@@ -310,6 +310,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.transfers = Transfers(self.root, self.client)
         self.transfers.finished.connect(self.refresh)
+        self.transfers.moved.connect(self._place_dock)
         self.toast_box: QFrame | None = None
 
         for key, do in (
@@ -334,7 +335,10 @@ class Window(QMainWindow):
             self.dock_row.itemAt(i).widget().show()  # hidden widgets have no size yet
         self.dock_row.activate()
         self.dock.adjustSize()
-        self.dock.move(max(6, (self.files.width() - self.dock.width()) // 2), self.files.height() - self.dock.height() - 20)
+        room = self.files.width()
+        if self.transfers.isVisible():  # stay next to the panel, not under it
+            room = min(room, self.files.mapFromGlobal(self.transfers.mapToGlobal(QPoint(0, 0))).x())
+        self.dock.move(max(6, (room - self.dock.width()) // 2), self.files.height() - self.dock.height() - 20)
 
     def dragEnterEvent(self, event) -> None:
         """An empty folder shows a note instead of a list, so the window takes the drop."""
@@ -808,7 +812,7 @@ class Window(QMainWindow):
         path = self._save_as(f"{stem} (version {version['number']}).{ext}" if dot else f"{node['name']} (version {version['number']})")
         if path:
             url = f"/nodes/{node['id']}/content"
-            self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False)
+            self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False, path)
 
     def _save_as(self, name: str) -> Path | None:
         folder = Path.home() / "Downloads"

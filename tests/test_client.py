@@ -4,7 +4,9 @@ import os
 import socket
 import ssl
 import time
+import zipfile
 
+import httpx
 import pytest
 
 from strontium.client.api import ApiError, CloudClient, probe
@@ -53,6 +55,51 @@ def test_large_upload_and_download(server, remote, tmp_path):
     node = server.upload(source, parent_id=remote)
     server.download(f"/nodes/{node['id']}/content", back, sha256=node["sha256"])
     assert back.read_bytes() == source.read_bytes()
+
+
+def break_after(monkeypatch, client, times, size=700_000):
+    """Every connection for a download ends early, a number of times."""
+    left, asked = [times], []
+    real = client.send
+
+    def send(method, path, **more):
+        response = real(method, path, **more)
+        if more.get("stream"):
+            asked.append(more["headers"].get("Range"))
+            if left[0]:
+                left[0] -= 1
+                pieces = response.iter_raw
+
+                def broken(n):
+                    done = 0
+                    for piece in pieces(n):
+                        yield piece
+                        done += len(piece)
+                        if done > size:
+                            raise httpx.ReadError("gone")
+
+                response.iter_raw = broken
+        return response
+
+    monkeypatch.setattr(client, "send", send)
+    return asked
+
+
+@pytest.mark.parametrize("kind", ["file", "zip"])
+def test_broken_download_continues(server, remote, tmp_path, monkeypatch, kind):
+    source, back = tmp_path / "big.bin", tmp_path / "back"
+    source.write_bytes(os.urandom(5_000_000))
+    node = server.upload(source, parent_id=remote)
+    asked = break_after(monkeypatch, server, 3)
+    if kind == "file":
+        server.download(f"/nodes/{node['id']}/content", back, sha256=node["sha256"])
+        assert back.read_bytes() == source.read_bytes()
+    else:
+        server.download("/zip", back, ids=remote)
+        with zipfile.ZipFile(back) as z:
+            assert any(z.read(n) == source.read_bytes() for n in z.namelist())
+    assert len(asked) == 4 and asked[0] is None and all(r.startswith("bytes=") for r in asked[1:])
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".strontium")] == []
 
 
 def test_folder_upload(server, remote, tmp_path):

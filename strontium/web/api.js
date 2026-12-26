@@ -57,7 +57,7 @@ export async function upload(blob, options, progress, signal) {
         const buffer = await piece.arrayBuffer();
         const [end] = await Promise.all([sendPiece(start.id, new Blob([buffer]), offset, signal), hasher.call("sha", buffer.slice(0))]);
         offset = end;
-        progress?.(offset / Math.max(1, blob.size));
+        await progress?.(offset / Math.max(1, blob.size));
       }
       const { sha } = await hasher.finish();
       let result = await post(`/uploads/${start.id}/finish`, { sha256: sha });
@@ -73,6 +73,55 @@ export async function upload(blob, options, progress, signal) {
       throw e;
     } finally { hasher.worker.terminate(); }
   }
+}
+
+/** Continues where it stopped after a pause or an interruption, and checks the SHA-256 at the end.
+ * begin(size) returns where to write, or null when the browser should do the download. */
+export async function download(href, t, begin, progress) {
+  const hasher = new Hasher();
+  let done = 0, total = 0, etag = "", expected = "", out = null;
+  try {
+    for (let tries = 0; ;) {
+      if (t.resumed) await t.resumed;
+      t.stop.signal.throwIfAborted();
+      const link = t.link = new AbortController(), stop = () => link.abort();
+      t.stop.signal.addEventListener("abort", stop);
+      try {
+        const headers = { "X-Strontium": "1", ...(done && { Range: `bytes=${done}-`, "If-Range": etag }) };
+        const response = await api("GET", href.replace(/^\/api/, ""), undefined, { raw: true, signal: link.signal, headers });
+        if (done && response.status !== 206) throw new ApiError(400, { message: "The file changed while it was downloading. Try again." });
+        if (!out) {
+          total = Number(response.headers.get("content-length"));
+          etag = response.headers.get("etag") || "";
+          expected = response.headers.get("x-content-sha256");
+          out = await begin(total);
+          if (!out) { link.abort(); return false; }
+        }
+        const reader = response.body.getReader();
+        for (let next; !(next = await reader.read()).done;) {
+          const piece = next.value;
+          await Promise.all([out.write(piece), hasher.call("sha", piece.slice().buffer)]);
+          done += piece.length;
+          tries = 0;
+          await progress(done);
+        }
+        if (done < total) throw new ApiError(0, { message: "The download was interrupted." });
+        break;
+      } catch (e) {
+        if (t.stop.signal.aborted) throw new DOMException("Stopped", "AbortError");
+        if (t.paused || (e.name === "AbortError" && link.signal.aborted)) continue; // paused, and maybe already resumed
+        if (!(e instanceof TypeError || e.status === 0) || !etag || ++tries > 6) throw e;
+        await pause(Math.min(500 * 2 ** tries, 15000));
+      } finally { t.stop.signal.removeEventListener("abort", stop); }
+    }
+    const { sha } = await hasher.finish();
+    if (expected && sha !== expected) throw new ApiError(400, { message: "The download was damaged. Try again." });
+    await out.close();
+    return true;
+  } catch (e) {
+    await out?.abort();
+    throw e;
+  } finally { hasher.worker.terminate(); }
 }
 
 async function sendPiece(id, piece, offset, signal) {
@@ -127,7 +176,7 @@ export async function zipFolder(files, folders, progress, signal) {
       add(path, file.size, (await hasher.finish()).crc, file.lastModified, file);
     } finally { hasher.worker.terminate(); }
     done += file.size;
-    progress?.(done / Math.max(1, total));
+    await progress?.(done / Math.max(1, total));
   }
   const directory = new Blob(central), end = new DataView(new ArrayBuffer(22)), count = files.length + folders.length;
   end.setUint32(0, 0x06054b50, true); end.setUint16(8, count, true); end.setUint16(10, count, true);

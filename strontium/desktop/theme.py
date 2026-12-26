@@ -136,7 +136,7 @@ def apply(app: QApplication, choice: str = "system", color: str = "green") -> No
     # A style sheet can only take the arrow of a drop-down list from a file.
     arrow = config_dir() / f"arrow-{C['muted'][1:]}.png"
     _pixmap("down", C["muted"], 32, 1.0).save(str(arrow))
-    app.setStyleSheet(STYLE % {**C, "arrow": arrow.as_posix()})
+    app.setStyleSheet(STYLE % {**C, "arrow": arrow.as_posix(), "box": f"rgba({QColor(C['accent']).red()}, {QColor(C['accent']).green()}, {QColor(C['accent']).blue()}, 40)"})
 
 
 STYLE = """
@@ -202,6 +202,8 @@ QFrame#card { background: %(surface)s; border: 1px solid %(line)s; border-radius
 QFrame#card[on="true"] { border-color: %(accent)s; background: %(select)s; }
 QFrame#gate { background: %(surface)s; border: 1px solid %(line)s; border-radius: 16px; }
 QFrame#transfers { background: %(raised)s; border: 1px solid %(line)s; border-radius: 12px; }
+QFrame#transfer { background: transparent; border: 0; border-top: 1px solid %(line)s; }
+QFrame#box { background: %(box)s; border: 1px solid %(accent)s; border-radius: 3px; }
 QFrame#toast { background: %(rail)s; border-radius: 10px; }
 QFrame#toast QLabel { color: #ffffff; }
 QFrame#toast QPushButton { color: #ffffff; background: transparent; border: 0; font-weight: 700; text-decoration: underline; padding: 2px 6px; }

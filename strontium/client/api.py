@@ -315,32 +315,62 @@ class CloudClient:
         self, path: str, target: Path, *, sha256: str | None = None, progress: Progress | None = None,
         cancel: threading.Event | None = None, **params,
     ) -> None:  # fmt: skip
-        """Save to a temporary file, compare it with the server's SHA-256, then move it into place."""
+        """Save to a temporary file, check it, then move it into place.
+
+        A download that breaks off continues where it stopped. Files are compared with the server's
+        SHA-256, and ZIPs with the checksums inside them.
+        """
         part = target.with_name(f".strontium-{os.getpid()}-{threading.get_ident()}.part")
+        digest, done, total, etag, tries = hashlib.sha256(), 0, 0, "", 0
         try:
-            response = self.send("GET", "/api" + path, params=params, stream=True)
-            digest, done = hashlib.sha256(), 0
-            total = int(response.headers.get("content-length", 0))
-            expected = sha256 or response.headers.get("x-content-sha256")
-            try:
-                with part.open("wb") as f:
-                    for chunk in response.iter_bytes(1 << 18):
-                        if cancel and cancel.is_set():
-                            raise Cancelled
-                        f.write(chunk)
-                        digest.update(chunk)
-                        done += len(chunk)
-                        if progress:
-                            progress(done, total)
-            except httpx.HTTPError as e:
-                raise Offline("The download was interrupted.") from e
-            finally:
-                response.close()
+            with part.open("wb") as f:
+                while True:
+                    try:
+                        headers = {"Accept-Encoding": "identity", **({"Range": f"bytes={done}-", "If-Range": etag} if done else {})}
+                        response = self.send("GET", "/api" + path, params=params, headers=headers, stream=True)
+                        try:
+                            if done and response.status_code != 206:
+                                raise ApiError(0, "The file changed while it was downloading. Try again.", "changed")
+                            if not done:
+                                total, etag = int(response.headers.get("content-length", 0)), response.headers.get("etag", "")
+                                etag = "" if etag.startswith("W/") else etag
+                                expected = sha256 or response.headers.get("x-content-sha256")
+                                zipped = response.headers.get("content-type") == "application/zip" and not expected
+                            for chunk in response.iter_raw(1 << 18):
+                                if cancel and cancel.is_set():
+                                    raise Cancelled
+                                f.write(chunk)
+                                digest.update(chunk)
+                                done += len(chunk)
+                                tries = 0
+                                if progress:
+                                    progress(done, total)
+                        finally:
+                            response.close()
+                        if done < total:
+                            raise Offline("The download was interrupted.")
+                        break
+                    except (httpx.HTTPError, Offline) as e:
+                        tries += 1
+                        if tries > 6 or not etag:
+                            raise e if isinstance(e, Offline) else Offline("The download was interrupted.") from e
+                        if (cancel or threading.Event()).wait(min(2**tries / 2, 15)):
+                            raise Cancelled from e
             if expected and digest.hexdigest() != expected:
+                raise ApiError(0, "The download was damaged. Try again.", "checksum")
+            if zipped and not intact(part):
                 raise ApiError(0, "The download was damaged. Try again.", "checksum")
             os.replace(part, target)
         finally:
             part.unlink(missing_ok=True)
+
+
+def intact(archive: Path) -> bool:
+    try:
+        with zipfile.ZipFile(archive) as z:
+            return z.testzip() is None
+    except zipfile.BadZipFile:
+        return False
 
 
 def device_name() -> str:

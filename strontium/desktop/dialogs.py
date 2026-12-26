@@ -25,6 +25,7 @@ from .widgets import (
     DAYS,
     ROLE_TEXT,
     ROLES,
+    Attempts,
     Dialog,
     Pane,
     TabbedDialog,
@@ -60,14 +61,16 @@ def link_base(me: dict) -> str:
 
 def act(pane: Pane, work: Callable, ok: Callable | None = None) -> None:
     """Run a change from a tab, then show its new state."""
-    window = pane.window()
 
     def done(result) -> None:
         if ok:
             ok(result)
         pane.reload()
 
-    window.attempt(work, done) if isinstance(window, Dialog) else run(pane, work, done)
+    place = pane
+    while place and not isinstance(place, Attempts):  # the dialog or the settings page, which shows errors
+        place = place.parentWidget()
+    place.attempt(work, done) if place else run(pane, work, done)
 
 
 def number(text: str) -> float | None:
@@ -435,8 +438,7 @@ class FunnelPane(Pane):
                 "provider": self.provider, "access": self.access, "token": token.text() or None, "outside_needs_2fa": need.isChecked(),
                 "url": url.text() if self.provider in ("cloudflare", "custom", "ngrok") else "",
             }  # fmt: skip
-            window = self.window()
-            window.attempt(lambda: self.client.put("/admin/funnel", **body), lambda _: self.reload())
+            act(self, lambda: self.client.put("/admin/funnel", **body))
 
         yield row(button("Apply", apply, "primary"), "stretch")
 

@@ -154,6 +154,44 @@ def test_over_the_limit_keeps_every_file(owner, bob):
     bob("PATCH", f"/nodes/{f['id']}", json={"name": "still mine.txt"})
 
 
+def zip_of(response):
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.testzip() is None
+    return archive
+
+
+def test_zip_download_knows_its_size_and_continues(home, owner):
+    folder = owner("POST", "/folders", json={"name": "Räume", "parent_id": owner.root})
+    owner("POST", "/folders", json={"name": "empty", "parent_id": folder["id"]})
+    a = owner.upload("ä.txt", b"text " * 200_000, parent=folder["id"])
+    owner.upload("b.bin", bytes(range(256)) * 3000, parent=folder["id"])
+    owner.upload("none.txt", b"", parent=folder["id"])
+    url = f"/api/zip?ids={folder['id']},{a['id']}"
+    whole = home.get(url, headers=owner.headers)
+    assert int(whole.headers["content-length"]) == len(whole.content)
+    assert set(zip_of(whole).namelist()) == {"Räume/", "Räume/empty/", "Räume/ä.txt", "Räume/b.bin", "Räume/none.txt", "ä.txt"}
+    size, etag = len(whole.content), whole.headers["etag"]
+    for start in (1, 700_000, size - 1):
+        rest = home.get(url, headers={**owner.headers, "Range": f"bytes={start}-", "If-Range": etag})
+        assert rest.status_code == 206 and rest.content == whole.content[start:]
+        assert rest.headers["content-range"] == f"bytes {start}-{size - 1}/{size}"
+    assert home.get(url, headers={**owner.headers, "Range": f"bytes={size}-"}).status_code == 416
+    owner.upload("new.txt", b"new", parent=folder["id"])
+    changed = home.get(url, headers={**owner.headers, "Range": "bytes=5-", "If-Range": etag})
+    assert changed.status_code == 200 and "Räume/new.txt" in zip_of(changed).namelist()
+
+
+@pytest.mark.parametrize("limits", [{"ZIP64_LIMIT": 1000}, {"ZIP64_LIMIT": 5000}, {"ZIP_FILECOUNT_LIMIT": 3}])
+def test_large_zips_know_their_size_too(cloud, owner, monkeypatch, limits):
+    for name, value in limits.items():
+        monkeypatch.setattr(zipfile, name, value)
+    ids = [owner.upload(f"{n}.bin", bytes(n))["id"] for n in (0, 10, 999, 1000, 1001, 4000, 5000, 5001, 7000)]
+    plan = cloud.files.zip_plan(ids)
+    data = b"".join(plan.stream())
+    assert len(data) == plan.size
+    assert len(zipfile.ZipFile(io.BytesIO(data)).namelist()) == 9
+
+
 def test_quota(owner, bob):
     owner("PATCH", f"/admin/users/{bob.me['id']}", json={"set_quota": True, "quota": 10})
     bob("POST", "/uploads", 413, json={"parent_id": bob.root, "name": "x", "size": 11})

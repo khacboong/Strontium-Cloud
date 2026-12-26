@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import mimetypes
 import os
@@ -714,38 +715,80 @@ class Files:
 
     # ---- downloads ----------------------------------------------------------
 
-    def zip_stream(self, node_ids: list[str]) -> Iterator[bytes]:
-        """A ZIP of files and folders, produced while it downloads."""
+    def zip_plan(self, node_ids: list[str]) -> ZipPlan:
+        """What goes into a ZIP of files and folders."""
+        entries, used = [], set()
+        for top in node_ids:
+            paths: dict[str, str] = {}
+            for item in self.tree(top):
+                if item["id"] == top:
+                    name, n = item["name"], 0
+                    while name_key(name) in used:
+                        n += 1
+                        stem, ext = split_ext(item["name"])
+                        name = f"{stem} ({n}){ext}"
+                    used.add(name_key(name))
+                else:
+                    name = f"{paths[item['parent_id']]}/{item['name']}"
+                paths[item["id"]] = name
+                stamp = time.localtime(min(max(item["modified_at"], 315619200), 4354732800))[:6]
+                if item["kind"] == "folder":
+                    entries.append((name + "/", stamp, None, 0))
+                else:
+                    entries.append((name, stamp, item["sha256"], item["size"]))
+        return ZipPlan(self, entries)
+
+
+class ZipPlan:
+    """A ZIP that is made while it downloads.
+
+    Files are stored without compressing them. So the size is known before it starts, and the
+    same bytes can be made again to continue a download that was paused or interrupted.
+    """
+
+    def __init__(self, files: Files, entries: list[tuple]):
+        self.files, self.entries = files, entries
+        self.etag = hashlib.sha256(repr(entries).encode()).hexdigest()
+        self.size = self._size()
+
+    @staticmethod
+    def _large(size: int) -> bool:
+        return size > zipfile.ZIP64_LIMIT
+
+    def _size(self) -> int:
+        """Follows what Python's zipfile writes to a stream that can't go back."""
+        here = directory = 0
+        for name, _, _, size in self.entries:
+            length, large = len(name.encode()), self._large(size)
+            fields = 2 * large + self._large(here)
+            directory += 46 + length + (4 + 8 * fields if fields else 0)
+            here += 30 + length + (20 if large else 0) + size + (24 if large else 16)
+        end = 22
+        if len(self.entries) > zipfile.ZIP_FILECOUNT_LIMIT or self._large(here) or self._large(directory):
+            end += 56 + 20
+        return here + directory + end
+
+    def stream(self, start: int = 0) -> Iterator[bytes]:
+        for piece in self._pieces():
+            if start >= len(piece):
+                start -= len(piece)
+                continue
+            yield piece[start:]
+            start = 0
+
+    def _pieces(self) -> Iterator[bytes]:
         sink = _Sink()
-        used: set[str] = set()
-        with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
-            for top in node_ids:
-                paths: dict[str, str] = {}
-                for item in self.tree(top):
-                    if item["id"] == top:
-                        name, n = item["name"], 0
-                        while name_key(name) in used:
-                            n += 1
-                            stem, ext = split_ext(item["name"])
-                            name = f"{stem} ({n}){ext}"
-                        used.add(name_key(name))
-                    else:
-                        name = f"{paths[item['parent_id']]}/{item['name']}"
-                    paths[item["id"]] = name
-                    stamp = time.localtime(min(max(item["modified_at"], 315619200), 4354732800))[:6]
-                    if item["kind"] == "folder":
-                        z.writestr(zipfile.ZipInfo(name + "/", stamp), b"")
-                        continue
-                    info = zipfile.ZipInfo(name, stamp)
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    try:
-                        source = self.blob(item["sha256"]).open("rb")
-                    except OSError:
-                        continue  # deleted while the ZIP was being made
-                    with source, z.open(info, "w", force_zip64=item["size"] > 2**31 - 1) as out:
-                        while chunk := source.read(1 << 18):
-                            out.write(chunk)
-                            yield sink.take()
+        with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED) as z:
+            for name, stamp, sha, size in self.entries:
+                info = zipfile.ZipInfo(name, stamp)
+                if sha is None:
+                    z.writestr(info, b"")
+                    continue
+                # A file that was deleted in the meantime stops the download. Leaving it out would go unnoticed.
+                with self.files.blob(sha).open("rb") as source, z.open(info, "w", force_zip64=self._large(size)) as out:
+                    while chunk := source.read(1 << 18):
+                        out.write(chunk)
+                        yield sink.take()
         yield sink.take()
 
 

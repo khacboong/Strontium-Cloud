@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from typing import Literal
@@ -476,16 +477,28 @@ def preview_response(cloud: Cloud, node: sqlite3.Row) -> Response:
     return FileResponse(path, media_type=mime, headers=headers)
 
 
-def zip_response(cloud: Cloud, node_ids: list[str], name: str) -> StreamingResponse:
-    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name + '.zip', safe='')}"}
-    return StreamingResponse(cloud.files.zip_stream(node_ids), media_type="application/zip", headers=headers)
+def zip_response(cloud: Cloud, request: Request, node_ids: list[str], name: str) -> Response:
+    plan, start = cloud.files.zip_plan(node_ids), 0
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name + '.zip', safe='')}",
+        "ETag": f'"{plan.etag}"', "Accept-Ranges": "bytes", "Cache-Control": "private, no-cache",
+    }  # fmt: skip
+    wanted = re.fullmatch(r"bytes=(\d{1,18})-", request.headers.get("range", ""))  # what continues a download asks for
+    if wanted and request.headers.get("if-range", headers["ETag"]) == headers["ETag"]:
+        start = int(wanted[1])
+        if start >= plan.size:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{plan.size}"})
+        headers["Content-Range"] = f"bytes {start}-{plan.size - 1}/{plan.size}"
+    headers["Content-Length"] = str(plan.size - start)
+    status = 206 if "Content-Range" in headers else 200
+    return StreamingResponse(plan.stream(start), status_code=status, media_type="application/zip", headers=headers)
 
 
 @router.get("/zip")
 def download_zip(request: Request, ids: str, me: User = Depends(current_user)) -> Response:
     cloud, node_ids = cloud_of(request), ids.split(",")[:500]
     names = [cloud.files.need(me.id, i)["name"] for i in node_ids]
-    return zip_response(cloud, node_ids, names[0] if len(names) == 1 else "Strontium Cloud")
+    return zip_response(cloud, request, node_ids, names[0] if len(names) == 1 else "Strontium Cloud")
 
 
 # ---- versions, comments, activity ---------------------------------------------

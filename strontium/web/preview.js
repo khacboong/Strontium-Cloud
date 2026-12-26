@@ -7,13 +7,15 @@ const COLORS = ["#c2387d", "#17834f", "#c2710c", "#8a46c9", "#0d8192", "#cf3737"
 const TEXT = /\.(txt|md|markdown|log|csv|tsv|jsonl?|xml|html?|css|scss|m?js|jsx|tsx?|py|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|swift|lua|luau|sh|bash|zsh|ps1|bat|cmd|sql|ya?ml|toml|ini|cfg|conf|tex|srt|vtt|r|dart|vue|svelte|ipynb|gitignore)$/i;
 const BROWSER_IMAGES = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 
-/** urls: {content, download, thumb, preview} for a node. live: whether text opens in the shared editor. */
-export function openPreview(nodes, start, { urls, live = false, actions = () => [], onclose }) {
+/** urls: {content, download, thumb, preview} for a node. live: whether text opens in the shared editor.
+ * save: called for a download, instead of the browser's own. */
+export function openPreview(nodes, start, { urls, live = false, save, actions = () => [], onclose }) {
   let index = nodes.indexOf(start), cleanup = () => {};
   const title = el("div", { class: "grow row" }), tools = el("div", { class: "row tight" }), stage = el("div", { class: "stage" });
   const box = el("div", { class: "preview", role: "dialog", "aria-modal": "true", "aria-label": "Preview", tabindex: "-1" },
     el("header", {}, iconButton("back", "Close preview", close), title, tools), stage);
 
+  const saving = (node) => ({ href: urls(node).download, download: "", onclick: (e) => { if (save) { e.preventDefault(); save(node); } } });
   function close() {
     cleanup();
     removeEventListener("keydown", keys, true);
@@ -37,12 +39,12 @@ export function openPreview(nodes, start, { urls, live = false, actions = () => 
     cleanup = () => {};
     const node = nodes[index], link = urls(node), type = typeOf(node);
     title.replaceChildren(typeIcon(node), el("strong", { class: "cut" }, node.name));
-    tools.replaceChildren(...actions(node, close), el("a", { class: "iconbtn", href: link.download, title: "Download", "aria-label": "Download", download: "" }, icon("download")));
+    tools.replaceChildren(...actions(node, close), el("a", { class: "iconbtn", title: "Download", "aria-label": "Download", ...saving(node) }, icon("download")));
     stage.replaceChildren();
     const nav = [index > 0 && iconButton("chevron", "Previous", () => step(-1), "step prev"),
       index < nodes.length - 1 && iconButton("chevron", "Next", () => step(1), "step next")].filter(Boolean);
     const put = (...items) => stage.replaceChildren(...items, ...nav);
-    const none = (text) => put(el("div", { class: "none" }, typeIcon(node), el("p", {}, text), el("a", { class: "btn primary", href: link.download, download: "" }, "Download")));
+    const none = (text) => put(el("div", { class: "none" }, typeIcon(node), el("p", {}, text), el("a", { class: "btn primary", ...saving(node) }, "Download")));
     const mine = index;
 
     if (type === "photo") {

@@ -13,6 +13,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - [Open it on other devices](#open-it-on-other-devices)
 - [Build the client app](#build-the-client-app)
 - [Invite people and share](#invite-people-and-share)
+- [Select, move and download](#select-move-and-download)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
 - [Security](#security)
@@ -21,6 +22,8 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 
 ## What you get
 
+- Selecting several files with a box, like on your desktop
+- Uploads and downloads that you can pause, resume and stop, with size, percentage, speed and time left
 - Folder tree with drag and drop, list and card views, search, stars, trash with 30 days to restore
 - Previews for photos, videos, music, PDFs, Office files, text and code
 - Up to 100 earlier versions of each file, comments and an activity history
@@ -30,7 +33,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Folder sync and photo backup in the desktop app
 - Light and dark mode, and a color of your choice
 - One storage folder that you choose, and can move to another folder or disk later
-- Every upload is checked: the server compares the SHA-256 of what arrived with the original. Folders travel as one ZIP and are unpacked on the server.
+- Every upload is checked: the server compares the SHA-256 of what arrived with the original. Uploaded folders travel as one ZIP and are unpacked on the server. Downloads are checked too.
 
 ## Set it up
 
@@ -172,6 +175,14 @@ Under **Settings > People** you can also reset passwords and turn accounts off.
 - **Public link:** opens without an account. You can add a password and an end date.
 
 People outside your home need Funnel set to **Anyone I share with**.
+
+## Select, move and download
+
+- **Several files:** drag a box over them. In the list, start on an empty part of a row, because dragging a name or an icon moves the file. Hold Shift or Ctrl (Mac: Cmd) to add to what is selected. Ctrl+A selects everything. On a phone, hold one file, close the menu, then tap the others.
+- **Move them:** drag any selected file to a folder, and all of them go along.
+- **Downloads:** a panel opens with the status, the size so far and in total, the percentage, the speed and the time left, and with **Pause** and **Stop**. A click on a transfer shows or hides its details. Several files or a folder arrive as one ZIP. After a pause or a lost connection, a download continues where it stopped.
+
+In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A paused download is lost when you close the page or quit the app.
 
 ## Reach it from anywhere with Funnel
 
