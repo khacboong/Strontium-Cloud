@@ -1,9 +1,14 @@
 import hashlib
 import io
+import socket
+import subprocess
+import sys
+import time
 
 import pytest
 from starlette.testclient import TestClient
 
+from strontium.client.api import ApiError, CloudClient, probe
 from strontium.server.app import Gate, create_app
 from strontium.server.context import Cloud
 
@@ -95,3 +100,31 @@ def png():
     out = io.BytesIO()
     Image.new("RGB", (800, 600), "teal").save(out, "PNG")
     return out.getvalue()
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    port, funnel = free_port(), free_port()
+    data = tmp_path_factory.mktemp("server")
+    command = [sys.executable, "-m", "strontium.server", "--data", str(data), "--host", "127.0.0.1", "--port", str(port),
+               "--funnel-port", str(funnel)]  # fmt: skip
+    process = subprocess.Popen(command)
+    address = f"https://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            found = probe(address)
+            break
+        except ApiError:
+            time.sleep(0.1)
+    client = CloudClient(found["url"], found["cert"])
+    client.token = client.post("/setup", username="ada", password="correct horse battery")["token"]
+    client.funnel_port = funnel
+    yield client
+    process.terminate()
+    assert process.wait(10) is not None

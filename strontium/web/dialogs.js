@@ -260,7 +260,8 @@ export function adminDialog(me, refresh, first = 0) {
   const cloudName = async () => {
     const name = el("input", { value: me.cloud_name, maxLength: 60 });
     return [field("Name of this cloud", name), button("Save", () => attempt(async () => { await patch("/admin/settings", { name: name.value }); await refresh(); toast("Saved"); }), "primary"),
-      el("h3", {}, "Your link"), el("p", { class: "muted" }, "Open it in any browser, or enter it in the desktop app."), copyRow(me.link)];
+      el("h3", {}, "Your link"), el("p", { class: "muted" }, "Open it in any browser, or enter it in the desktop app."), copyRow(me.link),
+      me.fingerprint && [el("h3", {}, "Certificate fingerprint"), el("p", { class: "muted" }, "Browsers warn about the certificate at home, because this cloud made it itself. If they show this fingerprint, it's yours."), el("p", { class: "small" }, me.fingerprint)]];
   };
   dialog("Manage this cloud", tabs([["People", people], ["Invites", invites], ["Groups", groupsPane(me)], ["Funnel", funnelPane(refresh)], ["General", cloudName]], first), { wide: true, onclose: refresh });
 }

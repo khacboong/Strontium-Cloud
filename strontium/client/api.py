@@ -76,7 +76,10 @@ def probe(address: str) -> dict:
     cert = None
     try:
         try:
-            info = httpx.get(f"{url}/api/info", timeout=8, headers={"User-Agent": AGENT}).json()
+            answer = httpx.get(f"{url}/api/info", timeout=8, headers={"User-Agent": AGENT})
+            if scheme == "http" and answer.is_redirect:
+                return probe(f"https://{netloc}:{port}")  # the server only takes encrypted connections
+            info = answer.json()
         except httpx.ConnectError as e:
             if scheme != "https" or "CERTIFICATE_VERIFY_FAILED" not in str(e):
                 raise
@@ -147,6 +150,11 @@ class CloudClient:
             try:
                 response = client.send(client.build_request(method, base + path, headers=headers, **kwargs), stream=stream)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                if "CERTIFICATE_VERIFY_FAILED" in str(e):
+                    e = Offline(
+                        "The computer at this address isn't the cloud you connected to before. "
+                        "If the cloud was set up again, sign out and connect again."
+                    )
                 error = e  # nothing was sent, so trying the other address is safe
                 continue
             except httpx.HTTPError as e:
@@ -163,7 +171,7 @@ class CloudClient:
                 except (ValueError, KeyError, TypeError) as e:
                     raise ApiError(response.status_code, f"The server answered with error {response.status_code}.") from e
             return response
-        raise Offline() from error
+        raise error if isinstance(error, Offline) else Offline() from error
 
     def get(self, path: str, **params):
         return self.send("GET", "/api" + path, params=params).json()

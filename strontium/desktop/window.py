@@ -1,0 +1,812 @@
+"""The main window: folders on the left, files in the middle, details on the right."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QProgressBar,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)  # fmt: skip
+
+from strontium.client.api import ApiError, CloudClient
+from strontium.client.photos import PhotoBackup
+from strontium.client.sync import SyncFolder, SyncRunner
+
+from . import dialogs, theme
+from .config import Config, config_dir
+from .details import Details
+from .files import NODE, FileModel, GridView, ListView
+from .mediaproxy import MediaProxy
+from .preview import Preview
+from .side import PAGES, Side
+from .tasks import message_of, run
+from .transfers import Transfers
+from .widgets import (
+    ask,
+    avatar,
+    button,
+    can,
+    clear,
+    confirm,
+    copy_text,
+    icon_button,
+    label,
+    row,
+    size_text,
+    text_input,
+)
+
+EMPTY = {
+    "folder": ("folder", "This folder is empty", "Drop files here, or use New to add something."),
+    "shared": ("people", "Nothing is shared with you yet", "When someone shares a file or gives you a key, it shows up here."),
+    "recent": ("clock", "No recent files", ""),
+    "starred": ("star", "Nothing starred", "Star the files and folders you use most."),
+    "photos": ("photo", "No photos yet", "Turn on photo backup to copy photos from this computer."),
+    "trash": ("trash", "The trash is empty", "Deleted items stay here for 30 days."),
+    "search": ("search", "Nothing found", "Search looks at names and at the words inside text and Office files."),
+}
+
+
+def drop_menu(parent: QWidget, items: list, at: QPoint) -> None:
+    """items are (icon, text, action), "-" for a line, or None."""
+    menu = QMenu(parent)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    for item in items:
+        if item == "-":
+            menu.addSeparator()
+        elif item:
+            action = menu.addAction(theme.icon(item[0], "muted"), item[1])
+            action.triggered.connect(lambda _=False, do=item[2]: do())
+    menu.popup(at)
+
+
+class Window(QMainWindow):
+    signed_out = Signal()
+    theme_chosen = Signal(str)
+    quit_wanted = Signal()
+    sync_changed = Signal()
+    _sync_news = Signal(object, str, str, list)
+    _photo_news = Signal(object, str, str)
+
+    def __init__(self, config: Config, client: CloudClient, me: dict):
+        super().__init__()
+        self.config, self.client, self.me = config, client, me
+        self.view, self.query = me["root_id"], ""  # a folder id or the name of a page
+        self.page = "folder"
+        self.folder: dict | None = None
+        self.nodes: list[dict] = []
+        self.drives: list[dict] = []
+        self.history: list[tuple[str, str]] = []
+        self.revision = None
+        self.request = 0
+        self.preview: Preview | None = None
+        self.media = MediaProxy(client)
+        self.picture: bytes | None = None
+        self.syncer: SyncRunner | None = None
+        self.backup: PhotoBackup | None = None
+        self.sync_state: tuple[str, str, list[str]] = ("off", "", [])
+        self.photo_state = ("off", "")
+        self._sync_news.connect(self._sync_told)
+        self._photo_news.connect(self._photos_told)
+        self.setWindowTitle(me["cloud_name"])
+        self.resize(1180, 760)
+        if config["geometry"]:
+            self.restoreGeometry(QByteArray.fromBase64(config["geometry"].encode()))
+        self._build()
+        self.poll = QTimer(self, interval=5000)
+        self.poll.timeout.connect(self._poll)
+        self.poll.start()
+        self.reload_me()
+        self.go(me["root_id"])
+        self.start_sync()
+        self.start_photos()
+
+    # ---- layout --------------------------------------------------------------
+
+    def _build(self) -> None:
+        logo = QLabel()
+        logo.setPixmap(theme.app_icon().pixmap(30, 30))
+        self.name = label(self.me["cloud_name"], "heading")
+        self.search = text_input(hint="Search in Strontium Cloud")
+        self.search.setObjectName("search")
+        self.search.setAccessibleName("Search")
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(theme.icon("search", "muted"), self.search.ActionPosition.LeadingPosition)
+        self.search.setMaximumWidth(720)
+        self.search_timer = QTimer(self, singleShot=True, interval=300)
+        self.search_timer.timeout.connect(self._search)
+        self.search.textEdited.connect(lambda _: self.search_timer.start())
+        self.search.returnPressed.connect(self._search)
+        self.sync_button = icon_button("sync", "Sync and photo backup", lambda: dialogs.sync_dialog(self, self))
+        self.face = icon_button("info", "Your account", self._account_menu)
+        self.face.setIconSize(self.face.iconSize() * 1.6)
+        brand = QWidget()
+        brand.setFixedWidth(238)
+        brand_row = QHBoxLayout(brand)
+        brand_row.setContentsMargins(18, 0, 0, 0)
+        brand_row.addWidget(logo)
+        brand_row.addWidget(self.name, 1)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 10, 14, 10)
+        top.addWidget(brand)
+        top.addWidget(self.search, 1)
+        top.addStretch(0)
+        top.addWidget(self.sync_button)
+        top.addWidget(self.face)
+
+        self.new = button("New", self._new_menu, "new", "plus")
+        self.side = Side()
+        self.side.opened.add(self.me["root_id"])
+        self.side.folder_chosen.connect(self.go)
+        self.side.page_chosen.connect(self.go)
+        self.side.branch_opened.connect(lambda _: self.refresh())
+        self.side.dropped.connect(self.dropped)
+        self.side.trashed.connect(self.trash)
+        self.side.menu_wanted.connect(lambda n, at: drop_menu(self, self._actions([n]), at))
+        self.meter = QProgressBar()
+        self.meter.setTextVisible(False)
+        self.used = label("", "muted")
+        left = QVBoxLayout()
+        left.setContentsMargins(12, 2, 8, 16)
+        left.setSpacing(12)
+        left.addLayout(row(self.new, "stretch"))
+        left.addWidget(self.side, 1)
+        left.addWidget(self.meter)
+        left.addWidget(self.used)
+        left_box = QWidget()
+        left_box.setFixedWidth(238)
+        left_box.setLayout(left)
+
+        self.crumbs = row(gap=0)
+        self.picked = QFrame()
+        self.picked.setObjectName("picked")
+        self.picked_row = QHBoxLayout(self.picked)
+        self.picked_row.setContentsMargins(4, 0, 4, 0)
+        self.picked_row.setSpacing(0)
+        self.extra = row(gap=6)
+        self.flip = icon_button("grid", "Show as grid", self._flip)
+        self.info = icon_button("info", "Details", self.toggle_details, checkable=True)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(10, 8, 10, 6)
+        bar.addLayout(self.crumbs, 1)
+        bar.addWidget(self.picked)
+        bar.addLayout(self.extra)
+        bar.addWidget(self.flip)
+        bar.addWidget(self.info)
+
+        self.model = FileModel(self.client)
+        self.list, self.grid = ListView(self.model), GridView(self.model)
+        self.grid.setSelectionModel(self.list.selectionModel())
+        self.list.selectionModel().selectionChanged.connect(lambda *_: self._selected())
+        for view in (self.list, self.grid):
+            view.doubleClicked.connect(lambda index: self.open(index.data(NODE)))
+            view.customContextMenuRequested.connect(lambda at, v=view: self._context(v, at))
+            view.dropped.connect(self.dropped)
+        self.note = QWidget()
+        self.note_column = QVBoxLayout(self.note)
+        self.stack = QStackedWidget()
+        for view in (self.list, self.grid, self.note):
+            self.stack.addWidget(view)
+        files = QVBoxLayout()
+        files.setContentsMargins(0, 0, 0, 0)
+        files.setSpacing(0)
+        files.addLayout(bar)
+        files.addWidget(self.stack, 1)
+        self.details = Details(self)
+        self.details.setVisible(self.config["details"])
+        self.info.setChecked(self.config["details"])
+        panel = QFrame()
+        panel.setObjectName("panel")
+        panel_row = QHBoxLayout(panel)
+        panel_row.setContentsMargins(1, 1, 0, 0)
+        panel_row.setSpacing(0)
+        panel_row.addLayout(files, 1)
+        panel_row.addWidget(self.details)
+
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(left_box)
+        body.addWidget(panel, 1)
+        self.root = QWidget()
+        whole = QVBoxLayout(self.root)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.setSpacing(0)
+        whole.addLayout(top)
+        whole.addLayout(body, 1)
+        self.setCentralWidget(self.root)
+        self.setAcceptDrops(True)
+        self.transfers = Transfers(self.root, self.client)
+        self.transfers.finished.connect(self.refresh)
+        self.toast_box: QFrame | None = None
+
+        for key, do in (
+            (QKeySequence.StandardKey.Find, self.search.setFocus), (QKeySequence.StandardKey.Refresh, self.refresh),
+            (QKeySequence.StandardKey.Back, self.back),
+        ):  # fmt: skip
+            QShortcut(QKeySequence(key), self, do)
+        for view in (self.list, self.grid):
+            for key, do in (
+                (Qt.Key.Key_Return, self._open_first), (Qt.Key.Key_Enter, self._open_first), (Qt.Key.Key_Space, self._open_first),
+                (Qt.Key.Key_Delete, self._delete_key), (Qt.Key.Key_F2, self._rename_key), (Qt.Key.Key_Backspace, self._up),
+            ):  # fmt: skip
+                QShortcut(QKeySequence(key), view, do, context=Qt.ShortcutContext.WidgetShortcut)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.transfers.place()
+
+    def dragEnterEvent(self, event) -> None:
+        """An empty folder shows a note instead of a list, so the window takes the drop."""
+        if event.mimeData().hasUrls() and self.folder and can(self.folder, "editor"):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        self.dropped([], [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()], {})
+
+    # ---- loading ---------------------------------------------------------------
+
+    def go(self, view: str, query: str = "") -> None:
+        if view != "search":
+            self.search.clear()
+        if not self.history or self.history[-1] != (view, query):
+            if self.history and view == "search" == self.history[-1][0]:
+                self.history.pop()
+            self.history.append((view, query))
+        self.view, self.query = view, query
+        self.page = view if view in PAGES or view == "search" else "folder"
+        self.list.clearSelection()
+        self.refresh()
+
+    def back(self) -> None:
+        if len(self.history) > 1:
+            self.history.pop()
+            self.go(*self.history[-1])
+
+    def _up(self) -> None:
+        if self.folder and self.folder["parent_id"]:
+            self.go(self.folder["parent_id"])
+
+    def _search(self) -> None:
+        words = self.search.text().strip()
+        if words:
+            self.go("search", words)
+        elif self.page == "search":
+            self.go(self.me["root_id"])
+
+    def refresh(self, then: Callable | None = None) -> None:
+        self.request += 1
+        current, view, page, query = self.request, self.view, self.page, self.query
+        opened = set(self.side.opened)
+        client, root = self.client, self.me["root_id"]
+
+        def work() -> dict:
+            out = {"revision": client.get("/revision")["revision"], "folder": None}
+            if page == "folder":
+                out["folder"] = client.get(f"/nodes/{view}")
+                out["nodes"] = client.get(f"/nodes/{view}/children")
+                opened.update(p["id"] for p in out["folder"]["path"][:-1])
+            else:
+                out["nodes"] = client.get("/search", q=query) if page == "search" else client.get(f"/{page}")
+            out["me"], out["drives"] = client.get("/me"), client.get("/drives")
+            out["branches"] = {}
+            for node_id in opened | {root}:
+                if node_id == view and page == "folder":
+                    inside = out["nodes"]
+                else:
+                    try:
+                        inside = client.get(f"/nodes/{node_id}/children")
+                    except ApiError as e:
+                        if e.status not in (403, 404):
+                            raise
+                        inside = []  # deleted, or no longer shared
+                out["branches"][node_id] = [n for n in inside if n["kind"] == "folder"]
+            return out
+
+        def ok(got: dict) -> None:
+            if current != self.request:
+                return  # something newer is on its way
+            self.revision, self.me, self.drives = got["revision"], got["me"], got["drives"]
+            self.folder, self.nodes = got["folder"], got["nodes"]
+            self.side.opened |= opened
+            if not self.config["hosting"]:
+                self._learn_address()
+            self.side.show_tree(self.drives, got["branches"], view)
+            self._draw()
+            if callable(then):
+                then()
+
+        def failed(error: Exception) -> None:
+            if current != self.request:
+                return
+            code = getattr(error, "code", "")
+            if code == "signed_out":
+                self.signed_out.emit()
+            elif code == "not_found" and view != self.me["root_id"]:
+                self.toast(message_of(error))
+                self.go(self.me["root_id"])
+            else:
+                self.revision = None
+                self._note("drive", "Can't open this right now", message_of(error), button("Try again", self.refresh, "primary"))
+
+        run(self, work, ok, failed)
+
+    def _learn_address(self) -> None:
+        """Remember Funnel's address, so the app keeps working away from home."""
+        outside = self.me["funnel_url"] if self.me["funnel_access"] != "home" else ""
+        if outside and outside not in (self.config["outside_url"], self.client.home_url):
+            self.config.set(outside_url=outside)
+            self.client.outside_url = outside
+
+    def _poll(self) -> None:
+        if not self.isVisible() or self.isMinimized() or self.preview:
+            return
+
+        def ok(got: dict) -> None:
+            if got["revision"] != self.revision:
+                self.refresh()
+
+        def failed(error: Exception) -> None:
+            if getattr(error, "code", "") == "signed_out":
+                self.signed_out.emit()
+
+        run(self, lambda: self.client.get("/revision"), ok, failed)
+
+    def reload_me(self) -> None:
+        def ok(got) -> None:
+            self.me, self.picture = got
+            self.name.setText(self.me["cloud_name"])
+            self.setWindowTitle(self.me["cloud_name"])
+            self.face.setIcon(QIcon(avatar(self.me["display_name"], 32, self.picture)))
+
+        def work():
+            me = self.client.get("/me")
+            return me, self.client.bytes(f"/users/{me['id']}/avatar") if me["has_avatar"] else None
+
+        self.face.setIcon(QIcon(avatar(self.me["display_name"], 32)))
+        run(self, work, ok)
+
+    # ---- drawing ------------------------------------------------------------------
+
+    def _draw(self) -> None:
+        kept = {n["id"] for n in self.selection()}
+        places = [v.verticalScrollBar().value() for v in (self.list, self.grid)]
+        self.model.show(self.nodes, self.page)
+        self.list.setSortingEnabled(self.page not in ("recent", "trash", "photos"))
+        for i, n in enumerate(self.model.nodes):
+            if n["id"] in kept:
+                self.list.selectionModel().select(
+                    self.model.index(i, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+                )
+        self._draw_crumbs()
+        if self.nodes:
+            self._show_view()
+            for v, place in zip((self.list, self.grid), places, strict=True):
+                v.verticalScrollBar().setValue(place)
+        else:
+            icon, title, text = EMPTY[self.page]
+            self._note(icon, title, text if self.page != "folder" or can(self.folder, "editor") else "")
+        me = self.me
+        limited = me["quota"] is not None
+        self.meter.setVisible(limited)
+        if limited:
+            self.meter.setValue(min(100, int(100 * me["used"] / max(me["quota"], 1))))
+        self.used.setText(f"{size_text(me['used'])} of {size_text(me['quota'])} used" if limited else f"{size_text(me['used'])} used")
+        self._selected()
+
+    def _show_view(self) -> None:
+        grid = self.config["grid"] or self.page == "photos"
+        self.stack.setCurrentWidget(self.grid if grid else self.list)
+        self.flip.setVisible(self.page != "photos")
+        self.flip.setIcon(theme.icon("list" if grid else "grid", "muted"))
+        self.flip.setToolTip("Show as list" if grid else "Show as grid")
+
+    def _draw_crumbs(self) -> None:
+        clear(self.crumbs)
+        clear(self.extra)
+        if self.folder:
+            path = self.folder["path"]
+            for i, p in enumerate(path):
+                if i:
+                    self.crumbs.addWidget(label("›", "muted"))
+                crumb = button(p["name"] if len(p["name"]) < 34 else p["name"][:32] + "…", lambda p=p: self.go(p["id"]), "crumb")
+                self.crumbs.addWidget(crumb)
+            drive = next((d for d in self.drives if d["root_id"] == self.folder["id"] and d["kind"] == "shared"), None)
+            if drive:
+                self.crumbs.addWidget(icon_button("people", "Members", lambda: dialogs.drive_dialog(self, self.client, drive, self.refresh)))
+        else:
+            title = label(f"Results for “{self.query}”" if self.page == "search" else PAGES[self.page][1], "title")
+            title.setContentsMargins(8, 4, 0, 4)
+            self.crumbs.addWidget(title)
+        self.crumbs.addStretch(1)
+        if self.page == "trash" and self.nodes:
+            self.extra.addWidget(button("Empty trash", self._empty_trash, "danger"))
+        elif self.page == "photos":
+            self.extra.addWidget(button("Photo backup", lambda: dialogs.sync_dialog(self, self), icon="upload"))
+        elif self.page == "shared":
+            self.extra.addWidget(button("Enter a key", self.redeem, icon="key"))
+
+    def _note(self, icon: str, title: str, text: str, extra: QWidget | None = None) -> None:
+        clear(self.note_column)
+        picture = QLabel()
+        picture.setPixmap(theme.pixmap(icon, "muted", 56))
+        self.note_column.addStretch(2)
+        for widget in (picture, label(title, "heading"), label(text, "muted") if text else None, extra):
+            if widget:
+                self.note_column.addWidget(widget, 0, Qt.AlignmentFlag.AlignCenter)
+        self.note_column.addStretch(3)
+        self.stack.setCurrentWidget(self.note)
+
+    def selection(self) -> list[dict]:
+        rows = sorted({i.row() for i in self.list.selectionModel().selectedIndexes()})
+        return [self.model.nodes[r] for r in rows if r < len(self.model.nodes)]
+
+    def _selected(self) -> None:
+        some = self.selection()
+        clear(self.picked_row)
+        self.picked.setVisible(bool(some))
+        if some:
+            self.picked_row.addWidget(icon_button("close", "Clear selection", self.list.clearSelection))
+            self.picked_row.addWidget(label(f"{len(some)} selected  "))
+            for item in self._actions(some):
+                if item and item != "-" and item[1] in ("Share", "Download", "Move", "Move to trash", "Restore", "Delete for good"):
+                    self.picked_row.addWidget(icon_button(*item))
+        if self.details.isVisibleTo(self):
+            self.details.show_node(some[0] if some else self.folder, self.revision)
+
+    def _flip(self) -> None:
+        self.config.set(grid=not self.config["grid"])
+        if self.nodes:
+            self._show_view()
+
+    def toggle_details(self) -> None:
+        on = not self.config["details"]
+        self.config.set(details=on)
+        self.info.setChecked(on)
+        self.details.setVisible(on)
+        self._selected()
+
+    def toast(self, text: str, action: str = "", do: Callable | None = None) -> None:
+        if self.toast_box:
+            self.toast_box.hide()
+            self.toast_box.deleteLater()
+        box = self.toast_box = QFrame(self.root)
+        box.setObjectName("toast")
+        line = QHBoxLayout(box)
+        line.setContentsMargins(16, 10, 12, 10)
+        words = label(text if len(text) < 160 else text[:158] + "…")
+        line.addWidget(words)
+
+        def close() -> None:
+            if self.toast_box is box:
+                self.toast_box = None
+                box.deleteLater()
+
+        if do:
+            line.addWidget(button(action, lambda: (close(), do())))
+        box.adjustSize()
+        box.move((self.root.width() - box.width()) // 2, self.root.height() - box.height() - 24)
+        box.show()
+        box.raise_()
+        QTimer.singleShot(7000 if do else 4000, box, close)
+
+    def fail(self, error: Exception) -> None:
+        self.toast(message_of(error))
+
+    # ---- actions --------------------------------------------------------------------
+
+    def change(self, work: Callable, said: str = "", undo: Callable | None = None, ok: Callable | None = None) -> None:
+        def done(result) -> None:
+            if said:
+                self.toast(said, "Undo" if undo else "", undo)
+            if ok:
+                ok(result)
+            self.refresh()
+
+        def failed(error: Exception) -> None:
+            self.fail(error)
+            self.refresh()  # part of it may have worked
+
+        run(self, work, done, failed)
+
+    def _actions(self, some: list[dict]) -> list:
+        n, single, client = some[0], len(some) == 1, self.client
+        ids = [x["id"] for x in some]
+        if n.get("trashed_at"):
+            what = f"“{n['name']}”" if single else f"{len(some)} items"
+            restore = lambda: self.change(lambda: [client.post(f"/nodes/{i}/restore") for i in ids], "Restored")  # noqa: E731
+            forever = lambda: self.change(lambda: [client.delete(f"/nodes/{i}", forever=True) for i in ids])  # noqa: E731
+            return [
+                ("restore", "Restore", restore),
+                ("trash", "Delete for good", lambda: confirm(self, "Delete for good?", f"{what} can't be brought back after this.", "Delete for good", forever)),
+            ]
+        edit = all(can(x, "editor") for x in some)
+        copy_to = self.folder["id"] if can(self.folder, "editor") else self.me["root_id"]
+        star = not n.get("starred")
+        return [
+            ("folder" if n["kind"] == "folder" else "file", "Open", lambda: self.open(n)) if single else None,
+            ("share", "Share", lambda: self.share(n)) if single and can(n, "manager") and n["parent_id"] else None,
+            ("download", "Download", lambda: self.download(some)),
+            "-",
+            ("edit", "Rename", lambda: self.rename(n)) if single and edit else None,
+            ("move", "Move", lambda: dialogs.move_dialog(self, client, some, self.drives, lambda i, name: self.move(some, i, name))) if edit else None,
+            ("copy", "Make a copy", lambda: self.change(lambda: client.post(f"/nodes/{n['id']}/copy", parent_id=copy_to), "Copied")) if single else None,
+            ("star", "Add star" if star else "Remove star", lambda: self.change(lambda: [client.put(f"/nodes/{i}/star", on=star) for i in ids])),
+            ("info", "Details", lambda: self.show_details(n)) if single else None,
+            ("folder", "Show in folder", lambda: self.go(n["parent_id"])) if single and self.page != "folder" and n["parent_id"] else None,
+            "-",
+            ("trash", "Move to trash", lambda: self.trash(ids)) if edit else None,
+        ]  # fmt: skip
+
+    def _context(self, view, at: QPoint) -> None:
+        index = view.indexAt(at)
+        spot = view.viewport().mapToGlobal(at)
+        if index.isValid():
+            drop_menu(self, self._actions(self.selection() or [index.data(NODE)]), spot)
+        elif can(self.folder, "editor"):
+            self._new_menu(spot)
+
+    def _new_menu(self, at: QPoint | None = None) -> None:
+        client = self.client
+        target = self.folder if can(self.folder, "editor") else {"id": self.me["root_id"], "name": "My Drive"}
+        parent = target["id"]
+
+        def folder(name: str) -> None:
+            self.change(lambda: client.post("/folders", parent_id=parent, name=name))
+
+        def document(name: str) -> None:
+            name = name if "." in name else f"{name}.md"
+            self.change(lambda: client.post("/files", parent_id=parent, name=name), ok=self.open)
+
+        def drive(name: str) -> None:
+            self.change(lambda: client.post("/drives", name=name), ok=lambda d: self.go(d["root_id"]))
+
+        def files() -> None:
+            paths, _ = QFileDialog.getOpenFileNames(self, f"Upload to {target['name']}")
+            self.upload([Path(p) for p in paths], parent)
+
+        def whole_folder() -> None:
+            path = QFileDialog.getExistingDirectory(self, f"Upload a folder to {target['name']}")
+            if path:
+                self.upload([Path(path)], parent)
+
+        drop_menu(self, [
+            ("folder-plus", "New folder", lambda: ask(self, "New folder", "Name", folder, "Untitled folder", "Create")),
+            ("doc", "New text document", lambda: ask(self, "New text document", "Name", document, "Untitled.md", "Create")), "-",
+            ("upload", "Upload files", files), ("folder-up", "Upload a folder", whole_folder), "-",
+            ("key", "Enter a share key", self.redeem),
+            ("shared-drive", "New shared drive", lambda: ask(self, "New shared drive", "Name", drive, ok="Create")) if self.me["role"] == "owner" else None,
+        ], at or self.new.mapToGlobal(QPoint(0, self.new.height() + 4)))  # fmt: skip
+
+    def _account_menu(self) -> None:
+        me, client = self.me, self.client
+        profile = lambda tab=0: dialogs.profile_dialog(self, client, self._me_changed, tab)  # noqa: E731
+        owner = me["role"] == "owner"
+        admin = lambda tab=0: dialogs.admin_dialog(self, client, me, self._me_changed, tab)  # noqa: E731
+        dark = theme.is_dark(self.config["theme"])
+        items = [
+            ("share", "Your account", profile), ("lock", "Security", lambda: profile(1)),
+            ("phone", "Connect a phone", lambda: dialogs.pair_dialog(self, client)),
+            ("gear", "Manage this cloud", admin) if owner else ("people", "Groups", lambda: dialogs.groups_dialog(self, client, me)),
+            ("globe", "Funnel", lambda: admin(3)) if owner else None, "-",
+            ("home", "Open in the browser", lambda: QDesktopServices.openUrl(self.browser_link())),
+            ("link", "Copy link to this cloud", lambda: (copy_text(me["link"]), self.toast("Link copied"))),
+            ("list", "Use light colors" if dark else "Use dark colors", lambda: self.theme_chosen.emit("light" if dark else "dark")), "-",
+            ("logout", "Sign out", self.sign_out), ("close", "Quit", self.quit_wanted.emit),
+        ]  # fmt: skip
+        drop_menu(self, items, self.face.mapToGlobal(QPoint(-190, self.face.height() + 6)))
+
+    def browser_link(self) -> str:
+        """On the home computer itself, plain localhost works without a certificate warning."""
+        if self.config["hosting"]:
+            return self.client.home_url.replace("https://", "http://")
+        return self.client.base
+
+    def _me_changed(self) -> None:
+        self.reload_me()
+        self.refresh()
+
+    def sign_out(self) -> None:
+        run(self, lambda: self.client.post("/logout"), lambda _: self.signed_out.emit(), lambda _: self.signed_out.emit())
+
+    def share(self, node: dict) -> None:
+        dialogs.share_dialog(self, self.client, node, self.me, self.refresh)
+
+    def rename(self, node: dict) -> None:
+        def done(name: str) -> None:
+            if name != node["name"]:
+                self.change(lambda: self.client.patch(f"/nodes/{node['id']}", name=name))
+
+        ask(self, "Rename", "Name", done, node["name"], "Rename")
+
+    def move(self, nodes: list[dict], target: str, name: str) -> None:
+        self._move([n["id"] for n in nodes], target, name)
+
+    def _move(self, ids: list[str], target: str, name: str) -> None:
+        self.change(lambda: [self.client.patch(f"/nodes/{i}", parent_id=target) for i in ids if i != target], f"Moved to {name}")
+
+    def trash(self, ids: list[str]) -> None:
+        def undo() -> None:
+            self.change(lambda: [self.client.post(f"/nodes/{i}/restore") for i in ids])
+
+        said = "Moved to the trash" if len(ids) == 1 else f"{len(ids)} items moved to the trash"
+        self.change(lambda: [self.client.delete(f"/nodes/{i}") for i in ids], said, undo)
+
+    def _empty_trash(self) -> None:
+        text = "Everything in the trash of My Drive is deleted for good. This can't be undone."
+        confirm(self, "Empty the trash?", text, "Delete for good", lambda: self.change(lambda: self.client.post("/trash/empty"), "Trash emptied"))
+
+    def redeem(self, code: str = "") -> None:
+        def use(key: str) -> None:
+            def ok(node: dict) -> None:
+                self.toast(f"You now have access to {node['name']}")
+                self.go(node["id"] if node["kind"] == "folder" else "shared")
+
+            run(self, lambda: self.client.post("/keys/redeem", code=key), ok, self.fail)
+
+        use(code) if code else ask(self, "Enter a share key", "Key", use, ok="Get access")
+
+    def dropped(self, ids: list[str], paths: list[Path], target: dict) -> None:
+        target = target or self.folder
+        if not can(target, "editor"):
+            self.toast("You can't add files here.")
+        elif ids:
+            self._move(ids, target["id"], target["name"])
+        else:
+            self.upload(paths, target["id"])
+
+    def upload(self, paths: list[Path], parent: str) -> None:
+        for path in paths:
+            self.transfers.upload(path, parent)
+
+    def download(self, nodes: list[dict]) -> None:
+        single = nodes[0]["name"] if len(nodes) == 1 else "Strontium Cloud"
+        name = single if len(nodes) == 1 and nodes[0]["kind"] == "file" else f"{single}.zip"
+        path = self._save_as(name)
+        if path:
+            self.transfers.download(nodes, path)
+
+    def download_version(self, node: dict, version: dict) -> None:
+        stem, dot, ext = node["name"].rpartition(".")
+        path = self._save_as(f"{stem} (version {version['number']}).{ext}" if dot else f"{node['name']} (version {version['number']})")
+        if path:
+            url = f"/nodes/{node['id']}/content"
+            self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False)
+
+    def _save_as(self, name: str) -> Path | None:
+        folder = Path.home() / "Downloads"
+        path, _ = QFileDialog.getSaveFileName(self, "Save as", str((folder if folder.is_dir() else Path.home()) / name))
+        return Path(path) if path else None
+
+    # ---- opening ------------------------------------------------------------------
+
+    def _open_first(self) -> None:
+        for node in self.selection()[:1]:
+            self.open(node)
+
+    def _delete_key(self) -> None:
+        some = self.selection()
+        if some and self.page != "trash" and all(can(n, "editor") for n in some):
+            self.trash([n["id"] for n in some])
+
+    def _rename_key(self) -> None:
+        some = self.selection()
+        if len(some) == 1 and self.page != "trash" and can(some[0], "editor"):
+            self.rename(some[0])
+
+    def open(self, node: dict) -> None:
+        if node.get("trashed_at"):
+            self.toast("Restore it from the trash to open it.")
+        elif node["kind"] == "folder":
+            self.go(node["id"])
+        elif not self.preview:
+            files = [n for n in self.model.nodes if n["kind"] == "file"]
+            if all(n["id"] != node["id"] for n in files):
+                files = [node]
+            actions = {"share": self.share, "details": self.show_details, "download": self.download}
+            self.preview = Preview(self.root, self.client, self.media, files, node, actions)
+            self.preview.closed.connect(self._preview_closed)
+            self.transfers.raise_()
+
+    def _preview_closed(self) -> None:
+        self.preview = None
+        self.refresh()
+
+    def show_details(self, node: dict) -> None:
+        for i, n in enumerate(self.model.nodes):
+            if n["id"] == node["id"]:
+                self.list.setCurrentIndex(self.model.index(i, 0))
+        if not self.config["details"]:
+            self.toggle_details()
+
+    # ---- sync ------------------------------------------------------------------------
+
+    def _swap(self, old, start: Callable) -> None:
+        """Start a background thread after the one before it has really stopped."""
+        if old:
+            old.stop()
+            run(self, lambda: old.join(60), lambda _: start())
+        else:
+            start()
+
+    def start_sync(self) -> None:
+        old, self.syncer = self.syncer, None
+
+        def start() -> None:
+            if self.syncer or not (self.config["sync_on"] and self.config["sync_folder"]):
+                return
+            folder = SyncFolder(self.client, Path(self.config["sync_folder"]), self.me["root_id"], config_dir() / "sync.json")
+            runner = SyncRunner(folder, lambda code, text, problems: self._sync_news.emit(runner, code, text, problems))
+            self.syncer = runner
+            runner.start()
+
+        self.sync_state = ("off", "", [])
+        self._draw_sync()
+        self._swap(old, start)
+
+    def start_photos(self) -> None:
+        old, self.backup = self.backup, None
+
+        def start() -> None:
+            if self.backup or not (self.config["photos_on"] and self.config["photo_folders"]):
+                return
+            folders = [Path(p) for p in self.config["photo_folders"]]
+            runner = PhotoBackup(self.client, self.me["root_id"], folders, config_dir() / "photos.json",
+                                 lambda code, text: self._photo_news.emit(runner, code, text))  # fmt: skip
+            self.backup = runner
+            runner.start()
+
+        self.photo_state = ("off", "")
+        self._draw_sync()
+        self._swap(old, start)
+
+    def confirm_deletes(self) -> None:
+        if self.syncer:
+            self.syncer.confirm_deletes()
+
+    def _sync_told(self, runner, code: str, text: str, problems: list) -> None:
+        if runner is self.syncer:
+            self.sync_state = (code, text, problems)
+            self._draw_sync()
+
+    def _photos_told(self, runner, code: str, text: str) -> None:
+        if runner is self.backup:
+            self.photo_state = (code, text)
+            self._draw_sync()
+
+    def _draw_sync(self) -> None:
+        states = {self.sync_state[0], self.photo_state[0]}
+        color = "danger" if states & {"error", "missing", "many_deletes"} else "accent" if "busy" in states else "ok" if "ok" in states else "muted"
+        self.sync_button.setIcon(theme.icon("sync", color))
+        said = ". ".join(t for t in (self.sync_state[1], self.photo_state[1]) if t)
+        self.sync_button.setToolTip(said or "Sync and photo backup")
+        self.sync_changed.emit()
+
+    # ---- end ------------------------------------------------------------------------------
+
+    def shut(self) -> None:
+        """Stop everything this window started."""
+        self.config.set(geometry=bytes(self.saveGeometry().toBase64().data()).decode())
+        self.poll.stop()
+        if self.preview:
+            self.preview.close_preview()
+        self.transfers.stop_all()
+        for thread in (self.syncer, self.backup):
+            if thread:
+                thread.stop()
+        for thread in (self.syncer, self.backup):
+            if thread and thread.is_alive():
+                thread.join(5)
+        self.syncer = self.backup = None
+        self.media.close()

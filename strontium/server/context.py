@@ -39,6 +39,7 @@ class Cloud:
         self.jobs_lock = threading.Lock()
         self.setup_code = security.new_code()
         self.lan_url = ""
+        self.fingerprint = ""
 
     def close(self) -> None:
         self.funnel.stop()

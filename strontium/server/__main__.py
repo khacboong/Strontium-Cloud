@@ -146,7 +146,7 @@ async def announce(cloud: Cloud, address: str):
     return zeroconf
 
 
-async def serve(cloud: Cloud, host: str, discover: bool = True) -> None:
+async def serve(cloud: Cloud, host: str, discover: bool = True, follow_stdin: bool = False) -> None:
     app = create_app(cloud)
     common = {"log_level": "warning", "server_header": False, "proxy_headers": False, "ws_max_size": 8_000_000}
     common["timeout_graceful_shutdown"] = 3
@@ -155,7 +155,8 @@ async def serve(cloud: Cloud, host: str, discover: bool = True) -> None:
     if cloud.https:
         cert, key = ensure_certificate(cloud.data)
         tls, scheme = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}, "https"
-        log.info("Certificate fingerprint: %s", fingerprint(cert.read_text()))
+        cloud.fingerprint = fingerprint(cert.read_text())
+        log.info("Certificate fingerprint: %s", cloud.fingerprint)
     address = lan_address()
     cloud.lan_url = f"{scheme}://{address if host == '0.0.0.0' else host}:{cloud.port}"
     # The home server owns the lifespan. Funnel traffic comes in through its own port.
@@ -169,6 +170,13 @@ async def serve(cloud: Cloud, host: str, discover: bool = True) -> None:
     def stop(*_):
         home.should_exit = outside.should_exit = True
 
+    if follow_stdin:
+        # The desktop app started us. When it closes the pipe or goes away, stop cleanly on every system.
+        def wait_for_parent():
+            sys.stdin.buffer.read()
+            stop()
+
+        threading.Thread(target=wait_for_parent, daemon=True).start()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, stop)
     log.info("Strontium Cloud is running. Open it in a browser or in the desktop app:")
@@ -209,6 +217,7 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="use 127.0.0.1 to hide it from the home network")
     parser.add_argument("--no-https", action="store_true", help="don't encrypt connections on the home network")
     parser.add_argument("--no-discovery", action="store_true", help="don't announce this cloud on the home network")
+    parser.add_argument("--follow-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--reset-owner", action="store_true", help="set a new owner password, turn off its two-factor login and exit")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
@@ -223,7 +232,7 @@ def main() -> None:
             sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
     log.info("Files are stored in %s", cloud.data)
     try:
-        asyncio.run(serve(cloud, args.host, not args.no_discovery))
+        asyncio.run(serve(cloud, args.host, not args.no_discovery, args.follow_stdin))
     finally:
         cloud.close()
 
