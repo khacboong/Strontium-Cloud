@@ -112,7 +112,8 @@ class CloudClient:
         self.base = home_url
         self._home_retry = 0.0
         self._lock = threading.Lock()
-        limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+        # Shorter than on the server (75 s), or a request could go out just when the server closes the connection.
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30)
         timeout = httpx.Timeout(60, connect=6)
         headers = {"User-Agent": AGENT, "ngrok-skip-browser-warning": "1"}
         common = {"limits": limits, "timeout": timeout, "headers": headers}

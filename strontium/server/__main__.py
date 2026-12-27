@@ -128,7 +128,7 @@ class HomeServer(Server):
 async def serve(cloud: Cloud, host: str) -> None:
     app = create_app(cloud)
     common = {"log_level": "warning", "server_header": False, "proxy_headers": False, "ws_max_size": 8_000_000}
-    common["timeout_graceful_shutdown"] = 3
+    common |= {"timeout_graceful_shutdown": 3, "timeout_keep_alive": 75}  # the apps ask for news every 5 s on an open connection
     tls = {}
     scheme = "http"
     if cloud.https:
