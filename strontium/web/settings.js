@@ -1,9 +1,9 @@
 // The settings page. Each section returns what goes on the page when it is opened.
 import { api, del, get, patch, post, put } from "./api.js";
-import { copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
+import { addPerson, copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
 import { goTo, logo } from "./providers.js";
 import { addDownload } from "./transfers.js";
-import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, size, toast, when } from "./ui.js";
+import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, iconButton, size, toast, when } from "./ui.js";
 
 const theme = window.strontiumTheme;
 
@@ -158,6 +158,25 @@ export function settingsSections(me, refresh) {
           p.email !== null ? button("Disconnect", () => attempt(async () => { await del(`/me/providers/${p.id}`); reload(); }), "danger") : p.here && button("Connect", () => attempt(() => goTo(p.id, { link: true })))))),
     ];
   };
+  const sharing = async (reload) => {
+    const now = await get("/me/sharing");
+    const add = (kind, label) => addPerson(label, async (username) => { await post("/me/contacts", { kind, username }); reload(); });
+    const list = (rows, label, none) => rows.length ? rows.map((c) => el("div", { class: "row" }, icon("user"), el("span", { class: "grow cut" }, c.name),
+      button(label, () => attempt(async () => { await del(`/me/contacts/${c.id}`); reload(); })))) : el("p", { class: "muted small" }, none);
+    return [
+      el("div", { class: "card" }, el("h3", {}, "Your username"), copyRow(me.username),
+        el("p", { class: "muted small" }, me.display_name === me.username ? "Give it to people who should share with you. Your name is the same as your username, so people you share with can see it. You can change your name under Profile."
+          : `Give it to people who should share with you. Nobody can look it up here. People you share with only see your name, ${me.display_name}.`)),
+      el("div", { class: "card" }, el("h3", {}, "Who can share with you?"),
+        choose([["", "Everyone who knows your username"], ["trusted", "Only trusted accounts"]], now.trusted_only ? "trusted" : "", (v) => attempt(async () => { await put("/me/sharing", { trusted_only: v === "trusted" }); toast("Saved"); reload(); })),
+        now.trusted_only && el("p", { class: "muted small" }, "What others shared with you or your groups is hidden, also from before. It comes back when you trust them. Share keys that you enter still work."),
+        el("h3", {}, "Trusted accounts"), list(now.trusted, "Remove", "Nobody yet"), add("trusted", "Trust")),
+      el("div", { class: "card" }, el("h3", {}, "Blocked accounts"),
+        el("p", { class: "muted small" }, "You and a blocked account can't share with each other, and what you already shared is hidden on both sides until you unblock. No files are deleted, and the other person isn't told. Public links and shared drives still work."),
+        list(now.blocked, "Unblock", "Nobody"), add("blocked", "Block")),
+      el("p", { class: "muted small" }, "Check the spelling. To keep usernames private, you aren't told if one doesn't exist."),
+    ];
+  };
   const devices = async (reload) => {
     const sessions = await get("/me/sessions");
     return [
@@ -184,7 +203,7 @@ export function settingsSections(me, refresh) {
     const done = async (work, text) => attempt(async () => { await work(); toast(text); await refresh(); reload(); });
     const pick = choose([["approve", "Yes, after I approve them"], ["open", "Yes, right away"], ["off", "No, only with an invite"]], mode, () => hint());
     const limit = el("input", { type: "number", min: 0, placeholder: "No limit", value: quota === null ? "" : String(quota / GB) }), about = el("p", { class: "muted" });
-    const hint = () => { about.textContent = { approve: "New accounts can't be used until you approve them here.", open: "Anyone who can open the sign-in page gets in, and sees the names of the others here. With Funnel set to anyone, that is the whole internet.", off: "The sign-in page doesn't offer it." }[pick.value]; };
+    const hint = () => { about.textContent = { approve: "New accounts can't be used until you approve them here.", open: "Anyone who can open the sign-in page gets in. With Funnel set to anyone, that is the whole internet.", off: "The sign-in page doesn't offer it." }[pick.value]; };
     hint();
     return [
       waiting.length > 0 && el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Waiting for approval"),
@@ -232,7 +251,7 @@ export function settingsSections(me, refresh) {
   const you = "You", server = "Server";
   const list = [
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
-    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Download app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
+    [you, "sharing", "share", "Sharing", sharing], [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Download app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
     owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "mail", "mail", "Email", mailPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];
@@ -295,26 +314,32 @@ async function twoFactorSetup({ secret, uri }) {
 
 export function groupsPane(me) {
   return async (reload) => {
-    const { users, groups } = await get("/people");
-    const edit = (group) => {
-      const name = el("input", { value: group?.name || "" }), error = el("p", { class: "error small" });
-      const picks = users.map((u) => [u.id, el("input", { type: "checkbox", checked: group?.members.includes(u.id) }), u.display_name]);
-      const box = dialog(group ? "Edit group" : "New group", [field("Name", name), el("h3", {}, "Members"), picks.map(([, input, label]) => check(label, input)), error], {
-        footer: [button("Save", () => attempt(async () => {
-          const body = { name: name.value, members: picks.filter((p) => p[1].checked).map((p) => p[0]) };
-          await (group ? put(`/groups/${group.id}`, body) : post("/groups", body));
-          box.close();
-          reload();
-        }, error), "primary")],
-      });
+    const groups = await get("/groups");
+    const create = async () => { const name = await ask("New group", "Name", "", "Create"); if (name) await attempt(async () => { await post("/groups", { name }); reload(); }); };
+    const edit = (id) => {
+      const body = el("div", { class: "col" });
+      const draw = async () => {
+        const group = (await get("/groups")).find((g) => g.id === id), name = el("input", { value: group.name, maxLength: 60 }), error = el("p", { class: "error small" });
+        body.replaceChildren(
+          el("div", { class: "row end" }, el("div", { class: "grow" }, field("Name", name)), button("Rename", () => attempt(async () => { await put(`/groups/${id}`, { name: name.value }); toast("Saved"); }, error))), error,
+          el("h3", {}, "Members"),
+          ...group.members.map((m) => el("div", { class: "row" }, avatar(m), el("span", { class: "grow cut" }, m.display_name),
+            iconButton("close", `Remove ${m.display_name}`, () => attempt(async () => { await del(`/groups/${id}/members/${m.id}`); await draw(); })))),
+          ...addPerson("Add", async (username) => { await post(`/groups/${id}/members`, { username }); await draw(); }));
+      };
+      attempt(draw);
+      dialog("Edit group", body, { onclose: reload });
     };
     return [
-      el("p", { class: "muted" }, "Share with a whole group at once, such as your family or a class."),
-      groups.map((g) => el("div", { class: "row" }, icon("people"), el("div", { class: "grow" }, g.name, el("div", { class: "muted small" }, users.filter((u) => g.members.includes(u.id)).map((u) => u.display_name).join(", ") || "Nobody yet")),
-        (me.role === "owner" || g.created_by === me.id) && [button("Edit", () => edit(g)), button("Delete", async () => {
+      el("p", { class: "muted" }, "Share with a whole group at once, such as your family or a class. People type the exact name of the group to share with it."),
+      groups.map((g) => el("div", { class: "row" }, icon("people"), el("div", { class: "grow" }, g.name,
+        el("div", { class: "muted small" }, g.manages ? g.members.map((m) => m.display_name).join(", ") || "Nobody yet" : `${g.count} ${g.count === 1 ? "member" : "members"}`)),
+        g.manages ? [button("Edit", () => edit(g.id)), button("Delete", async () => {
           if (await confirm(`Delete the group ${g.name}?`, "Its members lose access to everything shared with the group.", "Delete")) await attempt(async () => { await del(`/groups/${g.id}`); reload(); });
-        }, "danger")])),
-      button("New group", () => edit(null), "primary", "plus"),
+        }, "danger")] : button("Leave", async () => {
+          if (await confirm(`Leave the group ${g.name}?`, "You lose access to everything shared with the group.", "Leave")) await attempt(async () => { await del(`/groups/${g.id}/members/${me.id}`); reload(); });
+        }, "danger"))),
+      button("New group", create, "primary", "plus"),
     ];
   };
 }

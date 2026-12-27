@@ -28,6 +28,7 @@ from .browser_login import NAMES, BrowserLogin
 from .dialogs import (
     FunnelPane,
     act,
+    add_person,
     gb_input,
     groups_pane,
     link_base,
@@ -66,7 +67,7 @@ from .widgets import (
 SIGNUPS = [("approve", "Yes, after I approve them"), ("open", "Yes, right away"), ("off", "No, only with an invite")]
 SIGNUP_HINTS = {
     "approve": "New accounts can't be used until you approve them here.",
-    "open": "Anyone who can open the sign-in page gets in, and sees the names of the others here. With Funnel set to anyone, that is the whole internet.",
+    "open": "Anyone who can open the sign-in page gets in. With Funnel set to anyone, that is the whole internet.",
     "off": "The sign-in page doesn't offer it.",
 }
 # The shortest way through each provider's own setup pages. The browser version has the same text.
@@ -257,6 +258,31 @@ def sections(window, page: SettingsPage) -> list[tuple]:
                    field("New password", new, "At least 10 characters. Your other devices are signed out."), row(button("Change password" if has else "Set password", change), said, "stretch"))  # fmt: skip
         if ways["providers"]:
             yield connected(ways)
+
+    def sharing(data):
+        me, now = data
+        here = page.panes["sharing"]
+
+        def names(rows: list[dict], title: str, none: str) -> list:
+            return [row(icon_label("user"), (label(c["name"]), 1), button(title, lambda i=c["id"]: act(here, lambda: client.delete(f"/me/contacts/{i}")))) for c in rows] or [label(none, "muted")]
+
+        def add_to(kind: str, title: str) -> object:
+            return add_person(title, lambda name: act(here, lambda: client.post("/me/contacts", kind=kind, username=name)))
+
+        if me["display_name"] == me["username"]:
+            seen = "Give it to people who should share with you. Your name is the same as your username, so people you share with can see it. You can change your name under Profile."
+        else:
+            seen = f"Give it to people who should share with you. Nobody can look it up here. People you share with only see your name, {me['display_name']}."
+        yield card(label("Your username", "strong"), copy_row(me["username"]), label(seen, "muted", wrap=True))
+        who = chooser([(False, "Everyone who knows your username"), (True, "Only trusted accounts")], now["trusted_only"])
+        who.currentIndexChanged.connect(lambda _: act(here, lambda on=who.currentData(): client.put("/me/sharing", trusted_only=on)))
+        hidden = "What others shared with you or your groups is hidden, also from before. It comes back when you trust them. Share keys that you enter still work."
+        yield card(label("Who can share with you?", "strong"), who, label(hidden, "muted", wrap=True) if now["trusted_only"] else None,
+                   label("Trusted accounts", "strong"), *names(now["trusted"], "Remove", "Nobody yet"), add_to("trusted", "Trust"))  # fmt: skip
+        yield card(label("Blocked accounts", "strong"),
+                   label("You and a blocked account can't share with each other, and what you already shared is hidden on both sides until you unblock. No files are deleted, and the other person isn't told. Public links and shared drives still work.", "muted", wrap=True),
+                   *names(now["blocked"], "Unblock", "Nobody"), add_to("blocked", "Block"))  # fmt: skip
+        yield label("Check the spelling. To keep usernames private, you aren't told if one doesn't exist.", "muted", wrap=True)
 
     def devices(sessions):
         yield card(row((label("Connect a phone or another device", "strong"), 1), button("Show code", lambda: pair_dialog(page, client), "primary", "phone")),
@@ -457,6 +483,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
     made = [
         add("You", "profile", "user", "Profile", Pane(get_me, account)),
         add("You", "security", "lock", "Password and security", Pane(lambda: (client.get("/me"), client.get("/me/providers")), security)),
+        add("You", "sharing", "share", "Sharing", Pane(lambda: (client.get("/me"), client.get("/me/sharing")), sharing)),
         add("You", "devices", "laptop", "Devices", Pane(lambda: client.get("/me/sessions"), devices)),
         add("You", "apps", "phone", "Phone and app sync", Pane(get_me, apps)),
     ]

@@ -623,6 +623,46 @@ def test_share_dialog_makes_a_key(window):
     box.close()
 
 
+def test_sharing_by_username_and_blocking(window):
+    client = window.client
+    name = f"p{time.time_ns()}"
+    other = CloudClient(client.home_url, client.cert)
+    other.token = other.post("/join", invite=client.post("/admin/invites")["code"], username=name, password=PASSWORD, display_name="Carol")["token"]
+    node = client.post("/folders", parent_id=window.folder["id"], name="Photos")
+    window.share(node)
+    box = dialog()
+    wait(lambda: shown(box, QAbstractButton, "Share"))
+    fill(box, exact_username="nobody.here")
+    press(box, "Share")
+    wait(lambda: box.error.isVisible())
+    assert "Nobody with that username" in box.error.text()
+    fill(box, exact_username=name)
+    press(box, "Share")
+    wait(lambda: shown(box, QLabel, "Carol"))
+    assert not box.error.isVisible() and [n["name"] for n in other.get("/shared")] == ["Photos"]
+    box.close()
+
+    window.open_settings("sharing")
+    page = window.settings
+    wait(lambda: shown(page, QAbstractButton, "Block"))
+    trust, block = (e for e in shown(page, QLineEdit) if e.accessibleName() == "Exact username")
+    block.setText(name)
+    press(page, "Block")
+    wait(lambda: shown(page, QAbstractButton, "Unblock"))
+    assert other.get("/shared") == []
+    press(page, "Unblock")
+    wait(lambda: other.get("/shared"))
+
+    theirs = other.post("/folders", parent_id=other.get("/me")["root_id"], name="From Carol")
+    other.post(f"/nodes/{theirs['id']}/shares", role="viewer", username="ada")
+    window.go("shared")
+    wait(lambda: "From Carol" in names(window))
+    window.block(next(n for n in window.model.nodes if n["name"] == "From Carol"))
+    press(dialog(), "Block")
+    wait(lambda: "From Carol" not in names(window))
+    assert [c["name"] for c in client.get("/me/sharing")["blocked"]] == ["Carol"]
+
+
 def test_sync_from_the_app(window, tmp_path):
     here = tmp_path / "Synced"
     here.mkdir()

@@ -20,6 +20,7 @@ from . import previews
 from .context import Cloud, User, authenticate, cloud_of, current_user, describe
 from .db import new_id, now
 from .files import ROLES, CloudError, clean_name, not_found
+from .routes_people import Username, find_person
 
 router = APIRouter(prefix="/api")
 CHUNK = 8 * 1024 * 1024  # small enough for the request limits of every tunnel
@@ -137,7 +138,7 @@ def drive_members(drive_id: str, request: Request, me: User = Depends(current_us
     return [
         dict(r)
         for r in cloud.db.all(
-            """SELECT u.id, u.username, u.display_name, m.role FROM drive_members m JOIN users u ON u.id=m.user_id
+            """SELECT u.id, u.display_name, u.avatar IS NOT NULL AS has_avatar, m.role FROM drive_members m JOIN users u ON u.id=m.user_id
                WHERE m.drive_id=? ORDER BY u.display_name""",
             drive_id,
         )
@@ -151,7 +152,7 @@ def set_drive_member(
 ) -> dict:  # fmt: skip
     cloud = cloud_of(request)
     need_drive(cloud, me, drive_id, "viewer" if user_id == me.id and role == "none" else "manager")
-    if cloud.db.one("SELECT 1 FROM users WHERE id=?", user_id) is None:
+    if cloud.db.one("SELECT 1 FROM drive_members WHERE drive_id=? AND user_id=?", drive_id, user_id) is None:
         raise not_found()
     with cloud.db.tx() as c:
         c.execute("DELETE FROM drive_members WHERE drive_id=? AND user_id=?", (drive_id, user_id))
@@ -159,6 +160,18 @@ def set_drive_member(
             c.execute("INSERT INTO drive_members VALUES (?,?,?)", (drive_id, user_id, role))
         if not cloud.db.one("SELECT 1 FROM drive_members WHERE drive_id=? AND role='manager'", drive_id):
             raise CloudError(400, "A shared drive needs at least one manager.", "last_manager")
+        c.execute("UPDATE drives SET rev=rev+1 WHERE id=?", (drive_id,))
+    cloud.live.access_changed()
+    return {"ok": True}
+
+
+@router.post("/drives/{drive_id}/members")
+def add_drive_member(drive_id: str, request: Request, username: str = Username, me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    need_drive(cloud, me, drive_id, "manager")
+    person = find_person(cloud, me, username, manages=True)
+    with cloud.db.tx() as c:
+        c.execute("INSERT OR IGNORE INTO drive_members VALUES (?,?,'editor')", (drive_id, person))
         c.execute("UPDATE drives SET rev=rev+1 WHERE id=?", (drive_id,))
     return {"ok": True}
 
@@ -175,13 +188,12 @@ def visible(cloud: Cloud, me: User, rows: list[sqlite3.Row], trashed: bool = Fal
 def shared_with_me(request: Request, me: User = Depends(current_user)) -> list[dict]:
     cloud = cloud_of(request)
     rows = cloud.db.all(
-        """SELECT DISTINCT n.*, MAX(s.created_at) AS shared_at, MAX(u.display_name) AS sharer
-           FROM shares s JOIN nodes n ON n.id=s.node_id JOIN drives d ON d.id=n.drive_id
-           LEFT JOIN users u ON u.id=s.created_by
-           WHERE (s.user_id=? OR s.group_id IN (SELECT group_id FROM group_members WHERE user_id=?))
-             AND d.owner_id IS NOT ?
+        """SELECT n.*, MAX(r.created_at) AS shared_at, u.display_name AS sharer
+           FROM reaches r JOIN nodes n ON n.id=r.node_id JOIN drives d ON d.id=n.drive_id
+           LEFT JOIN users u ON u.id=COALESCE(d.owner_id, r.created_by)
+           WHERE r.user_id=? AND d.owner_id IS NOT ?
            GROUP BY n.id ORDER BY shared_at DESC""",
-        me.id, me.id, me.id,
+        me.id, me.id,
     )  # fmt: skip
     extra = {r["id"]: r for r in rows}
     return [{**n, "shared_by": extra[n["id"]]["sharer"], "shared_at": extra[n["id"]]["shared_at"]} for n in visible(cloud, me, rows)]

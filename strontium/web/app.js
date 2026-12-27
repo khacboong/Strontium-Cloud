@@ -487,6 +487,7 @@ function actionsFor(some) {
     ["star", n.starred ? "Remove star" : "Add star", () => change(async () => { for (const x of some) await put(`/nodes/${x.id}/star`, { on: !n.starred }); })],
     single && ["info", "Details", () => { showDetails = true; drawFiles(); drawDetails(); }], single && view.page !== "folder" && n.parent_id && ["folder", "Show in folder", () => go(n.parent_id)], "-",
     edit && ["trash", "Move to trash", () => trash(some.map((x) => x.id))],
+    single && view.page === "shared" && n.shared_by && ["lock", `Block ${n.shared_by}`, () => block(n)],
   ];
 }
 function itemMenu(e, n) {
@@ -495,6 +496,10 @@ function itemMenu(e, n) {
   const some = picked.has(n.id) ? selection() : [n];
   const r = e.currentTarget?.getBoundingClientRect?.();
   menu(e.clientX || r.left, e.clientY || r.bottom, actionsFor(some.length ? some : [n]));
+}
+async function block(n) {
+  const text = "You two can't share with each other any more, and what you already shared is hidden on both sides. No files are deleted. You can undo this under Settings > Sharing.";
+  if (await confirm(`Block ${n.shared_by}?`, text, "Block")) await change(() => post("/me/contacts", { kind: "blocked", node_id: n.id }), `${n.shared_by} is blocked`);
 }
 async function rename(n) { const name = await ask("Rename", "Name", n.name, "Rename"); if (name && name !== n.name) await change(() => patch(`/nodes/${n.id}`, { name })); }
 const trash = (ids) => change(async () => { for (const id of ids) await del(`/nodes/${id}`); }, [ids.length === 1 ? "Moved to the trash" : `${ids.length} items moved to the trash`, "Undo", () => change(async () => { for (const id of ids) await post(`/nodes/${id}/restore`); })]);

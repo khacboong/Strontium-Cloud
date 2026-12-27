@@ -177,7 +177,7 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 ## Invite people and share
 
-**Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account, and see the names of the others.
+**Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account.
 
 **Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**.
 
@@ -187,11 +187,17 @@ Under **Settings > People** you can also reset passwords and turn accounts off.
 
 **Share a file or folder:** right-click > **Share**.
 
-- **People:** pick someone, or a group, and choose view, comment or edit. It appears under their **Shared** page. Remove them whenever you like.
+- **People:** type the exact username of a person, or the exact name of a group, and choose view, comment or edit. It appears under their **Shared** page. Remove them whenever you like.
 - **Share key:** a short code that people with an account type in. Set when it ends and how many people can use it. Cancelling a key takes access away from everyone who used it.
 - **Public link:** opens without an account. You can add a password and an end date.
 
 People outside your home need Funnel set to **Anyone I share with**.
+
+**Usernames are private.** There is no list of the people here, and no suggestions while typing. People tell each other their username, which is under **Settings > Sharing**. A wrong username, someone who blocked you, and someone who only takes files from trusted accounts all give the same answer, and guessing is limited to ten tries in five minutes. People who share with each other see their *names*. Someone who never entered a name shows their username there. Only the owner of the cloud sees all accounts.
+
+**Who can share with you:** under **Settings > Sharing**, choose everyone who knows your username, or only accounts on your trusted list. The second one also hides what others shared before, and what they share with your groups, until you trust them.
+
+**Block an account:** on the same page, or right-click something under **Shared**. You two can't share with each other, and what you already shared directly or through a group is hidden on both sides. No files are deleted, and unblocking brings everything back. If you are both in a group, you stay in it and still get what the others share. Public links work without an account, and the members of a shared drive are up to its manager, so a block changes neither.
 
 ## Let people sign in with Google or Microsoft
 

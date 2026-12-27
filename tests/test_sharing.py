@@ -14,7 +14,7 @@ def folder(owner):
 
 def test_roles(owner, bob, folder):
     fid, file = folder["id"], folder["file"]
-    share = {"user_id": bob.me["id"]}
+    share = {"username": "bob"}
     owner("POST", f"/nodes/{fid}/shares", json={**share, "role": "viewer"})
     assert [n["name"] for n in bob("GET", "/shared")] == ["Shared"]
     assert bob("GET", f"/nodes/{file}/content") == b"hello"
@@ -36,11 +36,12 @@ def test_roles(owner, bob, folder):
 
 
 def test_groups(owner, bob, folder):
-    group = owner("POST", "/groups", json={"name": "Family", "members": [bob.me["id"]]})["id"]
-    owner("POST", f"/nodes/{folder['id']}/shares", json={"group_id": group, "role": "viewer"})
+    group = owner("POST", "/groups", json={"name": "Family"})["id"]
+    owner("POST", f"/groups/{group}/members", json={"username": "BOB"})
+    owner("POST", f"/nodes/{folder['id']}/shares", json={"group": "family", "role": "viewer"})
     bob("GET", f"/nodes/{folder['file']}")
-    bob("PUT", f"/groups/{group}", 403, json={"name": "Mine", "members": []})
-    owner("PUT", f"/groups/{group}", json={"name": "Family", "members": []})
+    bob("PUT", f"/groups/{group}", 403, json={"name": "Mine"})
+    bob("DELETE", f"/groups/{group}/members/{bob.me['id']}")  # leaves it
     bob("GET", f"/nodes/{folder['file']}", 404)
 
 
@@ -101,11 +102,12 @@ def test_shared_drive(owner, join):
     bob, carol = join("bob"), join("carol")
     bob("POST", "/drives", 403, json={"name": "Mine"})
     drive = owner("POST", "/drives", json={"name": "Family"})
-    owner("PUT", f"/drives/{drive['id']}/members/{bob.me['id']}", json={"role": "editor"})
+    owner("PUT", f"/drives/{drive['id']}/members/{bob.me['id']}", 404, json={"role": "editor"})  # only with the username
+    owner("POST", f"/drives/{drive['id']}/members", json={"username": "bob"})
     f = bob.upload("a.txt", b"x", parent=drive["root_id"])
     assert [d["name"] for d in bob("GET", "/drives")] == ["My files", "Family"]
     carol("GET", f"/nodes/{f['id']}", 404)
-    bob("PUT", f"/drives/{drive['id']}/members/{carol.me['id']}", 403, json={"role": "viewer"})
+    bob("POST", f"/drives/{drive['id']}/members", 403, json={"username": "carol"})
     owner("PUT", f"/drives/{drive['id']}/members/{owner.me['id']}", 400, json={"role": "viewer"})
     owner("DELETE", f"/drives/{drive['id']}", 409)
     bob("PUT", f"/drives/{drive['id']}/members/{bob.me['id']}", json={"role": "none"})
@@ -120,7 +122,7 @@ def next_of(ws, kind):
 
 
 def test_live_editing(cloud, home, owner, bob, folder):
-    owner("POST", f"/nodes/{folder['id']}/shares", json={"user_id": bob.me["id"], "role": "editor"})
+    owner("POST", f"/nodes/{folder['id']}/shares", json={"username": "bob", "role": "editor"})
     url = f"wss://home/api/live/{folder['file']}"
     with home.websocket_connect(url, headers=owner.headers) as a, home.websocket_connect(url, headers=bob.headers) as b:
         assert next_of(a, "init")["text"] == "hello" and next_of(b, "init")["can_edit"]

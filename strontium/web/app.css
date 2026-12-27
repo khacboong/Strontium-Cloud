@@ -28,7 +28,7 @@ a { color: var(--accent); }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .error { color: var(--danger); }
-.row { display: flex; align-items: center; gap: 10px; }
+.row { display: flex; align-items: center; gap: 10px; } .row.end { align-items: flex-end; }
 .wrap { flex-wrap: wrap; }
 .col { display: flex; flex-direction: column; gap: 14px; }
 .tight { gap: 4px; }

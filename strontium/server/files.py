@@ -109,10 +109,9 @@ class Files:
         if not trashed and role < 4:
             marks = ",".join("?" * len(chain))
             rows = self.db.all(
-                f"""SELECT s.role FROM shares s LEFT JOIN share_keys k ON k.id=s.key_id
-                    WHERE s.node_id IN ({marks}) AND (k.expires_at IS NULL OR k.expires_at > ?)
-                      AND (s.user_id=? OR s.group_id IN (SELECT group_id FROM group_members WHERE user_id=?))""",
-                *[r["id"] for r in chain], now(), user_id, user_id,
+                f"""SELECT r.role FROM reaches r LEFT JOIN share_keys k ON k.id=r.key_id
+                    WHERE r.user_id=? AND r.node_id IN ({marks}) AND (k.expires_at IS NULL OR k.expires_at > ?)""",
+                user_id, *[r["id"] for r in chain], now(),
             )  # fmt: skip
             role = max([role, *(ROLES[r["role"]] for r in rows)])
         return role, trashed

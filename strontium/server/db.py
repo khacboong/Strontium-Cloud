@@ -182,6 +182,28 @@ CREATE TABLE IF NOT EXISTS shares (
 );
 CREATE INDEX IF NOT EXISTS shares_node ON shares(node_id);
 CREATE INDEX IF NOT EXISTS shares_user ON shares(user_id);
+CREATE TABLE IF NOT EXISTS trusted_only (        -- people who only take files from accounts they trust
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    other_id TEXT REFERENCES users(id) ON DELETE SET NULL,  -- NULL if there is no such account
+    name TEXT NOT NULL,                       -- as this person entered or saw it
+    kind TEXT NOT NULL,                       -- trusted | blocked
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS contacts_user ON contacts(user_id, other_id);
+-- Which shares count for whom. A block works in both directions, also inside a group. Whoever only takes files from
+-- trusted accounts still gets what they entered a share key for.
+CREATE VIEW IF NOT EXISTS reaches AS
+    SELECT s.id, s.node_id, s.role, s.key_id, s.created_by, s.created_at, u.id AS user_id
+    FROM users u JOIN shares s ON s.user_id=u.id OR s.group_id IN (SELECT group_id FROM group_members WHERE user_id=u.id)
+    JOIN nodes n ON n.id=s.node_id JOIN drives d ON d.id=n.drive_id
+    WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.kind='blocked'
+            AND ((c.user_id=u.id AND c.other_id IN (s.created_by, d.owner_id)) OR (c.other_id=u.id AND c.user_id IN (s.created_by, d.owner_id))))
+        AND (s.key_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM trusted_only t WHERE t.user_id=u.id)
+            OR EXISTS (SELECT 1 FROM contacts c WHERE c.kind='trusted' AND c.user_id=u.id AND c.other_id IN (s.created_by, d.owner_id)));
 CREATE TABLE IF NOT EXISTS links (
     id TEXT PRIMARY KEY,
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,

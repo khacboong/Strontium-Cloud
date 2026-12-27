@@ -658,6 +658,11 @@ class Window(QMainWindow):
 
         run(self, work, done, failed)
 
+    def block(self, n: dict) -> None:
+        text = "You two can't share with each other any more, and what you already shared is hidden on both sides. No files are deleted. You can undo this under Settings > Sharing."
+        work = lambda: self.client.post("/me/contacts", kind="blocked", node_id=n["id"])  # noqa: E731
+        confirm(self, f"Block {n['shared_by']}?", text, "Block", lambda: self.change(work, f"{n['shared_by']} is blocked"))
+
     def _actions(self, some: list[dict]) -> list:
         n, single, client = some[0], len(some) == 1, self.client
         ids = [x["id"] for x in some]
@@ -685,6 +690,7 @@ class Window(QMainWindow):
             ("folder", "Show in folder", lambda: self.go(n["parent_id"])) if single and self.page != "folder" and n["parent_id"] else None,
             "-",
             ("trash", "Move to trash", lambda: self.trash(ids)) if edit else None,
+            ("lock", f"Block {n['shared_by']}", lambda: self.block(n)) if single and self.page == "shared" and n.get("shared_by") else None,
         ]  # fmt: skip
 
     def _context(self, view, at: QPoint) -> None:

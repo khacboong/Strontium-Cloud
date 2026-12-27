@@ -222,6 +222,21 @@ class LiveDocs:
         if self.loop and node_id in self.docs:
             asyncio.run_coroutine_threadsafe(self._reload(node_id), self.loop)
 
+    def access_changed(self) -> None:
+        """Called from a worker thread. Someone who only watches sends nothing, so nothing else would notice."""
+        if self.loop and self.docs:
+            asyncio.run_coroutine_threadsafe(self._recheck(), self.loop)
+
+    async def _recheck(self) -> None:
+        for doc in list(self.docs.values()):
+            for client in list(doc.clients.values()):
+                if not await self._role(doc, client):
+                    doc.clients.pop(client.id, None)
+                    try:
+                        await client.ws.close(4403)
+                    except RuntimeError:
+                        pass  # it just left
+
     async def _reload(self, node_id: str) -> None:
         doc = self.docs.get(node_id)
         if doc is None:

@@ -237,7 +237,7 @@ def test_new_accounts_wait_for_the_owner(home, owner, cloud):
     assert made.json() == {"waiting": True} and "set-cookie" not in made.headers
     assert login(home, 403, username="carol")["code"] == "waiting"
     assert login(home, 401, username="carol", password="wrong wrong wrong")["code"] == "wrong_login"
-    assert "Carol" not in str(owner("GET", "/people")) and "$argon2" not in str(owner("GET", "/admin/signups"))
+    assert "Carol" not in str(owner("GET", "/admin/users")) and "$argon2" not in str(owner("GET", "/admin/signups"))
     assert sign_up(home, "CAROL").status_code == 409 and sign_up(home, "ada").status_code == 409
     assert owner.me["waiting"] == 1 and owner("GET", "/revision") != before
     asked = owner("GET", "/admin/signups")["waiting"][0]
