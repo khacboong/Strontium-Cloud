@@ -171,7 +171,7 @@ function drawRail() {
   bin.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("strontium/nodes")) { e.preventDefault(); bin.classList.add("drop"); } });
   bin.addEventListener("dragleave", () => bin.classList.remove("drop"));
   bin.addEventListener("drop", (e) => { bin.classList.remove("drop"); trash(JSON.parse(e.dataTransfer.getData("strontium/nodes"))); });
-  ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings", "gear", "Settings", "", me.waiting),
+  ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings/install", "download", "Download app", "wide-only"), entry("settings", "gear", "Settings", "", me.waiting),
     avatar(me, "button", { type: "button", "aria-label": "Your account", onclick: (e) => {
       const r = e.currentTarget.getBoundingClientRect();
       menu(r.right + 8, r.bottom, [["user", "Profile", () => { location.hash = "#/settings/profile"; }], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))], "-", ["logout", "Sign out", signOut]]);

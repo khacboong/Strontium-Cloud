@@ -3,7 +3,7 @@
     ./start.sh build          (Windows: start.bat build)
 
 It asks for the server's address, whether people may change it in the app, and the version. Then it signs the app
-and puts it on the server of this computer: people can install it from Settings, and apps they have update themselves.
+and puts it on the server of this computer: people can download it in their browser, and apps they have update themselves.
 With --address (or --address none), --change or --no-change, --version, --publish or --no-publish, and --yes it doesn't ask.
 
 An app can only be built on its own system. The ones for Windows and Linux are built by GitHub without an address or
@@ -294,7 +294,7 @@ def main() -> None:
         return
     publish = args.publish
     if publish is None:
-        publish = not args.yes and yes(f"\nPut version {version} on your server now? People can install it from Settings, and their apps update at the next start.", True)
+        publish = not args.yes and yes(f"\nPut version {version} on your server now? People can download it in their browser, and their apps update at the next start.", True)
     if publish:
         for system, package in files.items():
             apps.publish(folder, package, system, signed[system])
