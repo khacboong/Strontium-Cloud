@@ -343,7 +343,7 @@ def get_me(request: Request, me: User = Depends(current_user)) -> dict:
         "link": funnel.url or cloud.lan_url or str(request.base_url).rstrip("/"),
         "session_id": me.session_id,
         "waiting": cloud.db.one("SELECT COUNT(*) AS n FROM signups")["n"] if me.is_owner else 0,
-        "codes_to": cloud.mail.address(me.id), "can_mail": cloud.mail.account is not None,
+        "codes_to": cloud.mail.address(me.id), "can_mail": cloud.mail.account is not None, "version": __version__,
     }  # fmt: skip
 
 

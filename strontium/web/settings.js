@@ -60,6 +60,19 @@ function storage() {
   return load().then(() => box);
 }
 
+const PROJECT = "https://github.com/khacboong/Strontium-Cloud";
+
+const info = (me) => () => {
+  const link = (text, to) => el("a", { href: to, target: "_blank", rel: "noopener" }, text);
+  return [
+    el("div", { class: "card" }, el("h3", {}, "Strontium Cloud"), el("p", { class: "muted" }, "Your files. Your hardware. Your cloud."),
+      el("dl", { class: "facts" }, el("dt", {}, "Version"), el("dd", {}, me.version + (me.version.startsWith("0.") ? " (test version)" : "")), el("dt", {}, "Server"), el("dd", {}, me.cloud_name))),
+    el("div", { class: "card" }, el("h3", {}, "License"), el("p", {}, "Strontium Cloud is free software with the MIT license. You may use, change and share it, and it comes without any warranty."),
+      el("p", {}, link("Read the license", `${PROJECT}/blob/main/LICENSE`)), el("p", { class: "muted" }, "It's made with other open source packages, which have their own licenses.")),
+    el("p", {}, link("GitHub", PROJECT), " · ", link("What's new", `${PROJECT}/releases`), " · ", link("Report a problem", `${PROJECT}/issues`)),
+  ];
+};
+
 const FIRST_START = {
   mac: "Open the ZIP and move the app to Applications. The first time, macOS says that it can't check the app, because no Apple account signed it. Close that message, open System Settings > Privacy & Security and press Open Anyway.",
   windows: "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. The first time, Windows says that it doesn't know the app, because no paid certificate signed it. Press More info, then Run anyway.",
@@ -251,7 +264,7 @@ export function settingsSections(me, refresh) {
   const you = "You", server = "Server";
   const list = [
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
-    [you, "sharing", "share", "Sharing", sharing], [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Download app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
+    [you, "sharing", "share", "Sharing", sharing], [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Download app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)], [you, "info", "info", "Info", info(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
     owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "mail", "mail", "Email", mailPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];

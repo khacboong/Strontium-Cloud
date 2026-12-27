@@ -1,3 +1,3 @@
 """Strontium Cloud: a personal cloud that runs on your own computer."""
 
-__version__ = "0.0.2"
+__version__ = "0.0.3"

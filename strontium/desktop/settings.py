@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import platform
 import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+import PySide6
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -82,7 +84,14 @@ SETUP = {
         "Press Register, and paste the Application (client) ID here.", "Under Certificates & secrets make a new client secret, and paste its Value here.",
     ]},
 }  # fmt: skip
+PROJECT = "https://github.com/khacboong/Strontium-Cloud"
 COLOR_NAMES = {"green": "Green", "blue": "Blue", "violet": "Violet", "red": "Red", "orange": "Orange", "slate": "Slate"}
+
+
+def fact(name: str, value: str):
+    title = label(name, "muted")
+    title.setFixedWidth(120)
+    return row(title, (label(value, wrap=True, select=True), 1))
 
 
 def mark(provider: str) -> QLabel:
@@ -415,7 +424,24 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         yield colors
         yield row(button("Pick your own", pick_own, icon="palette"), "stretch")
         yield label("Colors are adjusted a little when needed, so that text stays easy to read. This is saved on this computer.", "muted", wrap=True)
-        yield label(f"This app is version {strontium.__version__}. It looks for updates at every start.", "muted")
+
+    def info(me):
+        version = strontium.__version__
+        system = {"Darwin": f"macOS {platform.mac_ver()[0]}"}.get(platform.system(), f"{platform.system()} {platform.release()}")
+        opens = lambda text, address, icon: button(text, lambda: QDesktopServices.openUrl(QUrl(address)), icon=icon)  # noqa: E731
+        yield card(
+            label("Strontium Cloud", "heading"), label("Your files. Your hardware. Your cloud.", "muted"),
+            fact("Version", version + (" (test version)" if version.startswith("0.") else "")),
+            fact("Server", f"{me['cloud_name']}, version {me['version']}" if me.get("version") else me["cloud_name"]),  # older servers don't say
+            fact("This computer", f"{system}, {platform.machine()}"),
+            label("The app looks for updates at every start.", "muted"),
+        )  # fmt: skip
+        yield card(
+            label("License", "strong"), label("Strontium Cloud is free software with the MIT license. You may use, change and share it, and it comes without any warranty.", wrap=True),
+            row(opens("Read the license", f"{PROJECT}/blob/main/LICENSE", "file"), "stretch"),
+            label(f"Made with Python {platform.python_version()} and Qt for Python {PySide6.__version__}, which has the LGPL 3 license, and other open source packages with their own licenses.", "muted", wrap=True),
+        )  # fmt: skip
+        yield row(opens("GitHub", PROJECT, "code"), opens("What's new", f"{PROJECT}/releases", "star"), opens("Report a problem", f"{PROJECT}/issues", "comment"), "stretch")
 
     def server_address(_):
         yield card(label(me["cloud_name"], "heading"), label(client.home_url, "muted", select=True))
@@ -497,6 +523,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
     ]
     if config.mode == "client":
         made.append(add("This app", "address", "home", "Server address", Pane(None, server_address)))
+    made.append(add("This app", "info", "info", "Info", Pane(get_me, info)))
     if owner:
         made += [
             add("Server", "server", "server", "Name and address", Pane(get_me, general)),
