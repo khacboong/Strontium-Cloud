@@ -128,7 +128,8 @@ class Mailbox:
         tls.load_cert_chain(cert, key)
         self.port = free_port()
         self.account = {"host": "localhost", "port": self.port, "username": "cloud@example.com", "password": "right pass word"}
-        self.controller = Controller(self, "localhost", self.port, tls_context=tls, require_starttls=True, auth_required=True, authenticator=self.check)
+        # Without a name of its own it looks up the computer's, which takes many seconds on a Mac.
+        self.controller = Controller(self, "localhost", self.port, server_hostname="localhost", ready_timeout=30, tls_context=tls, require_starttls=True, auth_required=True, authenticator=self.check)
 
     def check(self, server, session, envelope, mechanism, data):
         right = (data.login, data.password) == (b"cloud@example.com", b"right pass word")

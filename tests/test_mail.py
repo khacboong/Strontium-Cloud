@@ -155,7 +155,7 @@ def test_a_server_without_encryption_never_gets_the_password(owner):
             return responses
 
     port = free_port()
-    controller = Controller(Plain(), "localhost", port, authenticator=lambda *a: seen.append(a), auth_require_tls=False)
+    controller = Controller(Plain(), "localhost", port, server_hostname="localhost", ready_timeout=30, authenticator=lambda *a: seen.append(a), auth_require_tls=False)
     controller.start()
     try:
         body = {"host": "localhost", "port": port, "username": "a@example.com", "password": "x"}
