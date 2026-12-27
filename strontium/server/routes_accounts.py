@@ -379,7 +379,7 @@ def get_avatar(user_id: str, request: Request, me: User = Depends(current_user))
     return Response(row["avatar"], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
 
 
-VERIFIED = 300  # seconds that a code lasts for changes on the same device
+VERIFIED = 60  # seconds that a code lasts for changes on the same device
 
 
 def need_code(cloud: Cloud, me: User) -> None:

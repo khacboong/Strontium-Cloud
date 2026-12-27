@@ -67,7 +67,7 @@ def test_account_changes_need_a_code(cloud, home, owner, monkeypatch):
     owner("GET", "/me/verified")
     other("GET", "/me/verified", 403)  # it counts for one device only
     owner("POST", "/me/verify", json={"code": pyotp.TOTP(secret).at(time.time() + 30)})
-    cloud.verified = {k: v - 301 for k, v in cloud.verified.items()}
+    cloud.verified = {k: v - 61 for k, v in cloud.verified.items()}
     owner("POST", "/me/pair", 403)
 
     # Another phone: the old one works until the new one is confirmed.
