@@ -814,12 +814,6 @@ class Window(QMainWindow):
             url = f"/nodes/{node['id']}/content"
             self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False, path)
 
-    def download_app(self, app: dict) -> None:
-        path = self._save_as(app["file"])
-        if path:
-            url = f"/apps/{app['system']}/download"
-            self.transfers.add(path.name, lambda t: self.client.download(url, path, progress=t.progress, cancel=t.cancel), False, path)
-
     def _save_as(self, name: str) -> Path | None:
         folder = Path.home() / "Downloads"
         path, _ = QFileDialog.getSaveFileName(self, "Save as", str((folder if folder.is_dir() else Path.home()) / name))

@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 )
 
 import strontium
-from strontium.apps import system_id
 from strontium.client.api import ApiError
 
 from . import theme
@@ -81,13 +80,6 @@ SETUP = {
         "Under Redirect URI choose Web and paste the first address below. Add the other one later under Authentication.",
         "Press Register, and paste the Application (client) ID here.", "Under Certificates & secrets make a new client secret, and paste its Value here.",
     ]},
-}  # fmt: skip
-FIRST_START = {
-    "mac": "Open the ZIP and move the app to Applications. The first time, macOS says that it can't check the app, because no Apple account signed it. "
-           "Close that message, open System Settings > Privacy & Security and press Open Anyway.",
-    "windows": "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. The first time, Windows says that it doesn't know "
-               "the app, because no paid certificate signed it. Press More info, then Run anyway.",
-    "linux": "Unpack the ZIP into a folder that stays, and start Strontium Cloud Client in it. It needs a system from 2022 or later.",
 }  # fmt: skip
 COLOR_NAMES = {"green": "Green", "blue": "Blue", "violet": "Violet", "red": "Red", "orange": "Orange", "slate": "Slate"}
 
@@ -395,6 +387,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         yield colors
         yield row(button("Pick your own", pick_own, icon="palette"), "stretch")
         yield label("Colors are adjusted a little when needed, so that text stays easy to read. This is saved on this computer.", "muted", wrap=True)
+        yield label(f"This app is version {strontium.__version__}. It looks for updates at every start.", "muted")
 
     def server_address(_):
         yield card(label(me["cloud_name"], "heading"), label(client.home_url, "muted", select=True))
@@ -453,23 +446,6 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         if m["used_by"]:
             yield label(f"These people get their codes by email: {', '.join(m['used_by'])}.", "muted", wrap=True)
 
-    def installs(found):
-        this = system_id()
-        yield label("Install Strontium Cloud as an app on another computer. It comes from your own cloud, and updates itself.", "muted", wrap=True)
-        for app in sorted(found, key=lambda a: a["system"] != this):
-            there = app["version"]
-            words = col(label(app["name"], "strong"), label(f"Version {there}, {size_text(app['size'])}" if there else "Not available yet", "muted"), gap=2)
-            line = row(icon_label("laptop"))
-            line.addLayout(words, 1)
-            if app["system"] == this:
-                line.addWidget(label("This computer", "pill"))
-            if there:
-                line.addWidget(button("Download", partial(window.download_app, app), "primary" if app["system"] == this else "", "download"))
-            yield card(line, label(FIRST_START[app["system"].split("-")[0]], "muted", wrap=True) if there else None)
-        if me["role"] == "owner":
-            yield label("To put a new version here, run ./start.sh build in the project folder on the server's computer.", "muted", wrap=True)
-        yield label(f"This app is version {strontium.__version__}.", "muted")
-
     def add(group: str, name: str, icon: str, title: str, pane: Pane) -> tuple:
         page.add(name, title, pane)
         return group, name, icon, title
@@ -489,7 +465,6 @@ def sections(window, page: SettingsPage) -> list[tuple]:
     made += [
         add("This app", "appearance", "palette", "Appearance", Pane(None, appearance)),
         add("This app", "sync", "sync", "Sync and photo backup", SyncPane(window)),
-        add("This app", "install", "download", "Install the app", Pane(lambda: client.get("/apps"), installs)),
     ]
     if config.mode == "client":
         made.append(add("This app", "address", "home", "Server address", Pane(None, server_address)))

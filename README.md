@@ -138,7 +138,7 @@ The client is the desktop app for everyone else. It has no server inside and doe
 1. Start the server, so that it can be checked.
 2. Open a second terminal in the project folder and run `./start.sh build` (Windows: `start.bat build`).
 3. Answer the questions: **may people change the server address**, **what is the address**, and **which version** this is. It contacts the server, shows its name and asks if that's the right one.
-4. Say yes to **Put version … on your server now?** People then find the app in their browser under **Settings > Install the app**.
+4. Say yes to **Put version … on your server now?** People then find the app in their browser under **Download app**.
 
 The finished app is in the `dist` folder. What it does the first time depends on your answers:
 
@@ -156,7 +156,7 @@ After that it connects by itself. If changing is allowed, **Change server** is u
 - A home network address such as `https://192.168.1.20:8765` works on your Wi-Fi. Reserve it in your router, or it may change.
 - A Tailscale [Funnel](#reach-it-from-anywhere-with-funnel) address works everywhere and stays the same.
 
-**Windows and Linux:** an app can only be built on its own system. GitHub builds those two from the same code, without your address in them. `./start.sh build` downloads them, adds your address and version on your computer, and puts them on your server too. This works once this project's `main` branch on GitHub has the same code as your folder. If the code differs, it says so and leaves them out, and **Install the app** shows *Not available yet* or keeps the last version. For Macs with an Intel chip, build on such a Mac.
+**Windows and Linux:** an app can only be built on its own system. GitHub builds those two from the same code, without your address in them. `./start.sh build` downloads them, adds your address and version on your computer, and puts them on your server too. This works once this project's `main` branch on GitHub has the same code as your folder. If the code differs, it says so and leaves them out, and **Download app** shows *Not available yet* or keeps the last version. For Macs with an Intel chip, build on such a Mac.
 
 **The first start shows a warning,** because no paid Apple or Microsoft certificate signed the app. On a Mac, open **System Settings > Privacy & Security** and press **Open Anyway**. On Windows, press **More info**, then **Run anyway**. The page where people install it says this too. Updates don't show it again.
 

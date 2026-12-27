@@ -107,7 +107,7 @@ const installPane = (owner) => async () => {
     apps.map((a) => el("div", { class: "card" },
       el("div", { class: "row" }, icon("laptop"), el("div", { class: "grow" }, el("strong", {}, a.name), el("div", { class: "muted small" }, a.version ? `Version ${a.version}, ${size(a.size)}` : "Not available yet")),
         a.system === here && el("span", { class: "pill" }, "Your computer"),
-        a.version && button("Install app", () => addDownload(a.file, `/api/apps/${a.system}/download`), a.system === here ? "primary" : "", "download")),
+        a.version && button("Download", () => addDownload(a.file, `/api/apps/${a.system}/download`), a.system === here ? "primary" : "", "download")),
       a.version && el("p", { class: "muted small" }, FIRST_START[a.system.split("-")[0]]))),
     owner && el("p", { class: "muted" }, "To put a new version here, run ./start.sh build in the project folder on the server's computer."),
   ];
@@ -232,7 +232,7 @@ export function settingsSections(me, refresh) {
   const you = "You", server = "Server";
   const list = [
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
-    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Install the app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
+    [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Download app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
     owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "mail", "mail", "Email", mailPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];
