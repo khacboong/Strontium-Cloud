@@ -28,6 +28,8 @@ from .settings import choose_storage
 from .tasks import message_of, run
 from .widgets import Attempts, button, card, clear, col, field, label, row, size_text, text_input
 
+PATIENCE = 6000  # milliseconds
+
 
 def known(url: str, cert: str | None) -> dict:
     """Like probe(), for a server that was checked before. Only the certificate from back then is accepted."""
@@ -55,6 +57,7 @@ class Gate(Attempts, QWidget):
 
     server_chosen = Signal(dict, str, str)  # what probe() found, and what the pasted link asked for
     change_wanted = Signal()
+    wanted = Signal()  # there is something to read or to do, so the window has to be seen
     moved = Signal(object, object)  # how far an update is. Sizes can be larger than what fits in a Qt int.
     signed_in = Signal(dict, str)  # what probe() found, and the token
 
@@ -81,8 +84,10 @@ class Gate(Attempts, QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(scroll)
         self.submit: QPushButton | None = None
+        self.patience = QTimer(self, interval=PATIENCE, singleShot=True)
+        self.patience.timeout.connect(self.wanted)
 
-    def _page(self, title: str, *items) -> None:
+    def _page(self, title: str, *items, busy: bool = False) -> None:
         clear(self.column)
         logo = QLabel()
         logo.setPixmap(theme.app_icon().pixmap(52, 52))
@@ -91,6 +96,11 @@ class Gate(Attempts, QWidget):
         for item in items:
             if item is not None:
                 self.column.addLayout(item) if hasattr(item, "addLayout") else self.column.addWidget(item)
+        if not busy:
+            self.patience.stop()
+            self.wanted.emit()
+        elif not self.patience.isActive():
+            self.patience.start()
 
     def _error(self) -> QLabel:
         self.error = label("", "error", wrap=True)
@@ -153,8 +163,9 @@ class Gate(Attempts, QWidget):
         return button("Change server", self.change_wanted.emit, "link") if self.mode == "client" else None
 
     def waiting(self, text: str) -> None:
+        """A normal start is over soon, so this alone doesn't open the window unless it takes long."""
         self.submit = None
-        self._page(text, label("One moment…", "muted"))
+        self._page(text, label("One moment…", "muted"), busy=True)
 
     def updating(self, version: str, later: Callable) -> Callable[[int, int], None]:
         """Returns what to call with the downloaded size and the whole size, from any thread."""

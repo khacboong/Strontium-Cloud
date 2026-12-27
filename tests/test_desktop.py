@@ -292,6 +292,29 @@ def test_google_sign_in_comes_back_to_the_app(start, server, request, monkeypatc
     wait(lambda: len(got) == 2)
 
 
+def test_a_normal_start_shows_only_the_cloud(start, server, monkeypatch):
+    from strontium.desktop.connect import Gate
+
+    seen = []
+    monkeypatch.setattr(Gate, "showEvent", lambda self, event: seen.append(self))
+    Config().set(home_url=server.home_url, cert=server.cert, token=server.token)
+    desktop = start()
+    wait(lambda: desktop.window and desktop.window.isVisible())
+    assert not seen and desktop.gate is None and desktop.up_to_date, "it looked for updates without a window"
+    # Without an answer, the window comes and says so.
+    Config().set(home_url=f"https://localhost:{free_port()}")
+    other = start()
+    wait(lambda: shown(other.gate, QAbstractButton, "Try again"))
+    # If it takes long, it says what it is waiting for.
+    gate = Gate("client")
+    waited = []
+    gate.wanted.connect(lambda: waited.append(1))
+    gate.patience.setInterval(50)
+    gate.waiting("Opening your cloud")
+    assert not waited
+    wait(lambda: waited)
+
+
 def test_two_factor_sign_in(start, server):
     import pyotp
 

@@ -98,9 +98,12 @@ class Desktop(QObject):
             self.gate.change_wanted.connect(self.change_server)
             self.gate.signed_in.connect(self.signed_in)
             self.gate.installEventFilter(self)
-            if not self.hidden:
-                self.gate.show()
+            self.gate.wanted.connect(self.show_gate)
         return self.gate
+
+    def show_gate(self) -> None:
+        if self.gate and not self.hidden and not self.gate.isVisible():
+            self.gate.show()
 
     def start_hosting(self, what: str = "", code: str = "") -> None:
         gate = self.open_gate()
@@ -188,7 +191,7 @@ class Desktop(QObject):
         self.up_to_date = True
         config, gate = self.config, self.open_gate()
         client = CloudClient(config["home_url"], config["cert"], config["token"], config["outside_url"])
-        gate.waiting("Looking for updates")
+        gate.waiting("Opening your cloud")
 
         def go_on(why: str = "") -> None:
             client.close()
@@ -255,9 +258,9 @@ class Desktop(QObject):
         self.window.look_chosen.connect(self.choose_look)
         self.window.change_wanted.connect(self.change_server)
         self.window.quit_wanted.connect(self.quit)
+        self.close_gate()
         if not self.hidden or not self.tray:
             self.window.show()
-        self.close_gate()
         self.after_update()
 
     def close_gate(self) -> None:
