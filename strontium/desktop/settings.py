@@ -159,6 +159,8 @@ class SettingsPage(Attempts, QWidget):
         pane = self.panes[self.current]
         self.say("")
         self.stack.setCurrentWidget(pane)
+        if pane.load:
+            pane.show_items()  # what someone types into the fields of last time would be lost when the new ones arrive
         pane.reload()
         self.shown.emit(self.current)
 

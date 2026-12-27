@@ -625,7 +625,7 @@ def test_settings_pages_and_colors(window):
     window.pages["settings"].click()
     for name, pane in window.settings.panes.items():
         window.section_buttons[name].click()
-        wait(lambda pane=pane: pane.column.count() > 1 and pane.isVisible())
+        wait(lambda pane=pane: pane.column.count() > 2 and pane.isVisible())
         assert not window.settings.error.isVisible(), name
     assert {"profile", "appearance", "storage", "address"} <= set(window.settings.panes)
     window.open_settings("profile")
