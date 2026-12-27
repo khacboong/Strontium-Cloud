@@ -5,6 +5,7 @@ name: Apps
 on:
   push:
     branches: [main]
+    tags: ["v*"] # makes a draft of a pre-release with the three apps
   pull_request:
 
 permissions:
@@ -53,9 +54,19 @@ jobs:
           path: parts
           merge-multiple: true
       - name: Put them where ./start.sh build looks for them
+        if: github.ref_type == 'branch'
         run: |
           gh release view apps || gh release create apps --title "Apps without a server address" --notes "Parts for ./start.sh build. They have no server address and don't update themselves until your own build adds that."
           gh release upload apps parts/*.zip --clobber
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - name: Draft of the pre-release
+        if: github.ref_type == 'tag'
+        run: |
+          for app in parts/*.zip; do mv "$app" "Strontium-Cloud-${TAG#v}-$(basename "$app")"; done
+          gh release create "$TAG" Strontium-Cloud-*.zip --verify-tag --draft --prerelease --title "Strontium Cloud $TAG" --notes "The apps ask for the address of your cloud server at the first start. They don't update themselves."
+        env:
+          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
