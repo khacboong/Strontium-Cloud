@@ -2,7 +2,7 @@
 import { del, events, get, patch, post, put, safeName, upload, whenCodeNeeded, zipFolder, zipLoads } from "./api.js";
 import { codeDialog, driveDialog, pairDialog, shareDialog } from "./dialogs.js";
 import { settingsSections } from "./settings.js";
-import { addDownload, addUpload, whenChanging, whenIdle } from "./transfers.js";
+import { addDownload, addDownloadAs, addUpload, canSaveAs, whenChanging, whenIdle } from "./transfers.js";
 import { NAMES, providerButtons, started } from "./providers.js";
 import { nodeUrls, openPreview } from "./preview.js";
 import {
@@ -482,7 +482,7 @@ function actionsFor(some) {
   }
   return [
     single && [n.kind === "folder" ? "folder" : "file", "Open", () => openNode(n)], single && can(n, "manager") && n.parent_id && ["share", "Share", () => shareDialog(n, me, () => refresh(true))],
-    ["download", "Download", () => downloadNodes(some)], "-",
+    ["download", "Download", () => downloadNodes(some)], canSaveAs && ["folder", "Download as…", () => downloadNodes(some, addDownloadAs)], "-",
     single && edit && ["edit", "Rename", () => rename(n)], edit && ["move", "Move", () => moveDialog(some)], single && ["copy", "Make a copy", () => change(() => post(`/nodes/${n.id}/copy`, { parent_id: can(n, "editor") && folder && can(folder, "editor") ? folder.id : me.root_id }), "Copied")],
     ["star", n.starred ? "Remove star" : "Add star", () => change(async () => { for (const x of some) await put(`/nodes/${x.id}/star`, { on: !n.starred }); })],
     single && ["info", "Details", () => { showDetails = true; drawFiles(); drawDetails(); }], single && view.page !== "folder" && n.parent_id && ["folder", "Show in folder", () => go(n.parent_id)], "-",
@@ -504,10 +504,10 @@ async function block(n) {
 async function rename(n) { const name = await ask("Rename", "Name", n.name, "Rename"); if (name && name !== n.name) await change(() => patch(`/nodes/${n.id}`, { name })); }
 const trash = (ids) => change(async () => { for (const id of ids) await del(`/nodes/${id}`); }, [ids.length === 1 ? "Moved to the trash" : `${ids.length} items moved to the trash`, "Undo", () => change(async () => { for (const id of ids) await post(`/nodes/${id}/restore`); })]);
 const move = (ids, target) => change(async () => { for (const id of ids) if (id !== target.id) await patch(`/nodes/${id}`, { parent_id: target.id }); }, `Moved to ${target.name}`);
-function downloadNodes(some) {
+function downloadNodes(some, add = addDownload) {
   const href = some.length === 1 ? nodeUrls(some[0]).download : `/api/zip?ids=${some.map((n) => n.id).join(",")}`;
   const [n] = some;
-  addDownload(some.length === 1 ? (n.kind === "file" ? n.name : `${n.name}.zip`) : "Strontium Cloud.zip", href);
+  add(some.length === 1 ? (n.kind === "file" ? n.name : `${n.name}.zip`) : "Strontium Cloud.zip", href);
 }
 function moveDialog(some) {
   folderDialog(some.length === 1 ? `Move “${some[0].name}”` : `Move ${some.length} items`, "Move here", (target) => move(some.map((n) => n.id), target), some.map((n) => n.id));

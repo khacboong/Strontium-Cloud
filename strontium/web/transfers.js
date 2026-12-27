@@ -5,8 +5,8 @@ import { button, el, icon, iconButton, size, toast } from "./ui.js";
 const AT_ONCE = 3;
 const IN_MEMORY = matchMedia("(pointer: coarse)").matches ? 200e6 : 500e6; // larger downloads go straight to the disk
 const list = [];
-const CLOSE_AFTER = 3000;
-let active = 0, closing = null, small = false, panel = null, timer = null, idle = () => {};
+const CLOSE_AFTER = 3000; // milliseconds that a finished transfer stays
+let active = 0, small = false, panel = null, timer = null, idle = () => {};
 const heading = el("span", { class: "grow" }), rows = el("ul", {});
 
 const isBusy = (t) => t.state === "busy" || t.state === "waiting";
@@ -18,7 +18,7 @@ let pickFolder = () => {};
 /** What lets the person pick a folder in the cloud. It calls done(id). */
 export const whenChanging = (pick) => { pickFolder = pick; };
 const places = new Map(); // cloud folders in words, by id
-const canSaveAs = Boolean(window.showSaveFilePicker); // Chrome and Edge, on this computer or over HTTPS
+export const canSaveAs = Boolean(window.showSaveFilePicker); // Chrome and Edge, on this computer or over HTTPS
 
 function speedOf(t) {
   const [first, last] = [t.samples[0], t.samples.at(-1)];
@@ -46,10 +46,8 @@ function setPaused(t, on) {
 function stop(t) {
   t.stop.abort();
   t.go?.();
-  if (t.state === "waiting") { t.state = "error"; t.message = "Stopped"; }
   t.paused = false;
-  draw();
-  closeSoon();
+  if (t.state === "waiting") remove(t); else draw();
 }
 
 /** Puts the path of a cloud folder in words. */
@@ -102,11 +100,12 @@ function build(t) {
 }
 
 const close = () => { list.length = 0; places.clear(); rows.replaceChildren(); draw(); };
-/** When everything is finished, the panel goes away by itself. It stays after an error, and while the mouse is on it. */
-function closeSoon() {
-  clearTimeout(closing);
-  if (list.some((t) => isBusy(t) || (t.state === "error" && t.message !== "Stopped"))) return;
-  closing = setTimeout(() => (panel?.matches(":hover, :has(:focus-visible)") ? closeSoon() : close()), CLOSE_AFTER);
+/** What was stopped goes away at once, and what is done a moment later. What failed stays until someone has seen it. */
+function remove(t) {
+  if (!list.includes(t)) return;
+  list.splice(list.indexOf(t), 1);
+  t.row.remove();
+  if (list.length) draw(); else close();
 }
 function draw() {
   if (!list.length) { panel?.remove(); panel = null; clearInterval(timer); timer = null; return; }
@@ -118,13 +117,12 @@ function draw() {
   if (!panel.isConnected) document.body.append(panel);
   panel.classList.toggle("small", small);
   panel.querySelector(".shut").hidden = left > 0;
-  heading.textContent = left ? `${left} of ${list.length} left` : "Transfers finished";
+  heading.textContent = left ? `${left} left` : list.some((t) => t.state === "error") ? "Not everything worked" : "Transfers finished";
   list.forEach((t) => t.draw());
   if (left && !timer) timer = setInterval(draw, 1000);
   if (!left) { clearInterval(timer); timer = null; }
 }
 function reset(t) {
-  clearTimeout(closing);
   Object.assign(t, { settled: false, direct: false, state: "waiting", done: 0, step: "", message: "", paused: false, resumed: null, go: null, link: null, stop: new AbortController(), samples: [], active: 0, since: 0 });
 }
 function add(t) {
@@ -152,14 +150,15 @@ async function run(t) {
     t.done = t.total;
   } catch (e) {
     t.state = "error";
-    t.message = t.stop.signal.aborted || e.name === "AbortError" ? "Stopped" : e.message;
+    t.message = e.message;
+    if (t.stop.signal.aborted || e.name === "AbortError") remove(t);
   }
   clock(t, false);
   active--;
   draw();
   if (!list.some(isBusy)) idle();
   pump();
-  closeSoon();
+  if (t.state === "done") setTimeout(remove, CLOSE_AFTER, t);
 }
 /** Work calls this now and then. It waits while the transfer is paused. */
 async function moved(t, done, step = "") {
@@ -216,12 +215,18 @@ function memory(t) {
     abort() {},
   };
 }
+/** Lets the person choose the folder and the name first. */
+export async function addDownloadAs(name, href) {
+  let handle;
+  try { handle = await window.showSaveFilePicker({ suggestedName: name }); } catch { return; } // closed without a choice
+  addDownload(name, href, handle);
+}
 /** Opens the panel with the details of this download. */
-export function addDownload(name, href) {
+export function addDownload(name, href, handle = null) {
   for (const t of list) t.open = false;
   small = false;
   add({
-    name, up: false, total: 0, open: true, where: "Your browser's download folder",
+    name, up: false, total: 0, open: true, handle, where: handle ? `The folder you chose, as ${handle.name}` : "Your browser's download folder",
     work: async (t) => {
       const begin = async (total) => {
         t.total = total;

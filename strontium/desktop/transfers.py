@@ -31,7 +31,7 @@ from .config import config_dir
 from .tasks import message_of, run
 from .widgets import Elided, button, icon_button, icon_label, label, row, scrolling, size_text
 
-CLOSE_AFTER = 3000  # milliseconds
+CLOSE_AFTER = 3000  # milliseconds that a finished transfer stays
 AT_ONCE = 3
 ROOM_LEFT = 1_000_000_000  # bytes that the cache leaves free on the disk of this computer
 log = logging.getLogger("strontium")
@@ -42,6 +42,15 @@ def cache_dir() -> Path:
     path = config_dir() / "unfinished"
     path.mkdir(exist_ok=True)
     return path
+
+
+def unused(path: Path, taken: set[Path] = frozenset()) -> Path:
+    """The path, or one with (1) and so on in its name."""
+    found, n = path, 0
+    while found in taken or found.exists():
+        n += 1
+        found = path.with_name(f"{path.stem} ({n}){path.suffix}")
+    return found
 
 
 class Transfer(QObject):
@@ -68,6 +77,10 @@ class Transfer(QObject):
     @property
     def busy(self) -> bool:
         return self.state in ("busy", "waiting")
+
+    @property
+    def stopped(self) -> bool:
+        return self.state == "error" and self.message == "Stopped"
 
     @property
     def paused(self) -> bool:
@@ -180,6 +193,7 @@ class TransferRow(QFrame):
         super().__init__()
         self.setObjectName("transfer")
         self.transfer, self.is_open = transfer, is_open
+        self.leaving = False
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setRange(0, 1000)
@@ -288,7 +302,7 @@ class TransferRow(QFrame):
         self.fold.setIcon(theme.icon("up" if self.is_open else "down", "muted"))
         self.fold.setToolTip("Hide details" if self.is_open else "Details")
         self.facts.setVisible(self.is_open)
-        failed = t.state == "error" and t.message != "Stopped"
+        failed = t.state == "error" and not t.stopped
         self.text.setWordWrap(failed)  # what went wrong can take a few lines, so the details don't repeat it
         self.text.setVisible(not self.is_open or failed)
         self.text.setText(", ".join(p for p in (amount, status if t.step not in ("", "Uploading") else speed or status) if p) if t.state == "busy" and t.done else status)
@@ -343,12 +357,7 @@ class Transfers(QFrame):
         self.setFixedWidth(400)
         self.tick = QTimer(self, interval=1000)  # the time and the speed also change while nothing arrives
         self.tick.timeout.connect(self._draw)
-        self.closing = QTimer(self, interval=CLOSE_AFTER, singleShot=True)
-        self.closing.timeout.connect(self._close_unless_used)
         self.hide()
-
-    def _close_unless_used(self) -> None:
-        self.closing.start() if self.underMouse() else self._close()
 
     @property
     def busy(self) -> bool:
@@ -358,13 +367,23 @@ class Transfers(QFrame):
         for r in self.rows:
             r.transfer.forget()
             r.deleteLater()
-        self.closing.stop()
         self.items.clear()
         self.places.clear()
         self.rows.clear()
         self.tick.stop()
         self.hide()
         self.moved.emit()
+
+    def _remove(self, line: TransferRow) -> None:
+        if line not in self.rows:
+            return
+        line.transfer.forget()
+        self.items.remove(line.transfer)
+        self.rows.remove(line)
+        self.column.removeWidget(line)
+        line.hide()
+        line.deleteLater()
+        self._draw()
 
     def _shrink(self) -> None:
         self.scroll.setVisible(self.scroll.isHidden())
@@ -443,17 +462,24 @@ class Transfers(QFrame):
             self.finished.emit()
 
     def _draw(self) -> None:
+        """What was stopped goes away at once, and what is done a moment later. What failed stays until someone has seen it."""
+        for r in self.rows:
+            if r.transfer.stopped:
+                self._remove(r)  # draws the others
+                return
+        if not self.rows:
+            self._close()
+            return
         for r in self.rows:
             r.draw()
+            if r.transfer.state == "done" and not r.leaving:
+                r.leaving = True
+                QTimer.singleShot(CLOSE_AFTER, r, lambda r=r: self._remove(r))
         left = sum(t.busy for t in self.items)
-        self.title.setText(f"{left} of {len(self.items)} left" if left else "Transfers finished")
+        failed = any(t.state == "error" for t in self.items)
+        self.title.setText(f"{left} left" if left else "Not everything worked" if failed else "Transfers finished")
         self.shut.setVisible(not left)
         self.tick.start() if left else self.tick.stop()
-        # When everything is finished, the panel goes away by itself. After an error it stays.
-        if left or any(t.state == "error" and t.message != "Stopped" for t in self.items):
-            self.closing.stop()
-        elif not self.closing.isActive():
-            self.closing.start()
         self.show()
         self._fit()
         self.raise_()
@@ -489,14 +515,17 @@ class Transfers(QFrame):
 
         self.add(path.name, work, True, parent_id)
 
-    def download(self, nodes: list[dict], target: Path) -> None:
+    def download(self, nodes: list[dict], target: Path, keep: bool = False) -> None:
+        """keep: nobody was asked about the name, so a file that has it already stays, and this one gets a number."""
         if len(nodes) == 1 and nodes[0]["kind"] == "file":
-            self.fetch(f"/nodes/{nodes[0]['id']}/content", target, sha256=nodes[0]["sha256"])
+            self.fetch(f"/nodes/{nodes[0]['id']}/content", target, keep, sha256=nodes[0]["sha256"])
         else:
-            self.fetch("/zip", target, ids=",".join(n["id"] for n in nodes))
+            self.fetch("/zip", target, keep, ids=",".join(n["id"] for n in nodes))
 
-    def fetch(self, url: str, target: Path, **params) -> None:
+    def fetch(self, url: str, target: Path, keep: bool = False, **params) -> None:
         """Download to the cache, and move it to its place when it's complete."""
+        if keep:
+            target = unused(target, {t.target for t in self.items if not t.uploading and t.state != "done"})
 
         def work(t: Transfer) -> None:
             def choose(size: int) -> Path:
@@ -508,7 +537,10 @@ class Transfers(QFrame):
             if not (t.ready and t.ready[0].exists()):
                 t.ready = self.client.fetch(url, choose, progress=t.progress, cancel=t.cancel, **params)
             t.say("Moving it to its folder")
-            put_in_place(t.ready[0], t.settle(), t.ready[1], t.progress, t.cancel)
+            place = t.settle()
+            if keep and place == target:
+                place = t.target = unused(place)  # another program may have taken the name in the meantime
+            put_in_place(t.ready[0], place, t.ready[1], t.progress, t.cancel)
             t.ready = None
 
         self.add(target.name, work, False, target)

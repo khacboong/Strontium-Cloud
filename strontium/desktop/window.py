@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -77,6 +77,11 @@ def drop_menu(parent: QWidget, items: list, at: QPoint) -> None:
             action = menu.addAction(theme.icon(item[0], "muted") if item[0] else QIcon(), item[1])
             action.triggered.connect(lambda _=False, do=item[2]: do())
     menu.popup(at)
+
+
+def downloads_folder() -> Path:
+    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation))
+    return folder if folder.is_dir() else Path.home()
 
 
 class Window(QMainWindow):
@@ -683,6 +688,7 @@ class Window(QMainWindow):
             ("folder" if n["kind"] == "folder" else "file", "Open", lambda: self.open(n)) if single else None,
             ("share", "Share", lambda: self.share(n)) if single and can(n, "manager") and n["parent_id"] else None,
             ("download", "Download", lambda: self.download(some)),
+            ("folder", "Download as…", lambda: self.download(some, ask=True)),
             "-",
             ("edit", "Rename", lambda: self.rename(n)) if single and edit else None,
             ("move", "Move", lambda: dialogs.move_dialog(self, client, some, self.drives, lambda i, name: self.move(some, i, name))) if edit else None,
@@ -808,12 +814,13 @@ class Window(QMainWindow):
         for path in paths:
             self.transfers.upload(path, parent)
 
-    def download(self, nodes: list[dict]) -> None:
+    def download(self, nodes: list[dict], ask: bool = False) -> None:
+        """To the Downloads folder, or where the person says."""
         single = nodes[0]["name"] if len(nodes) == 1 else "Strontium Cloud"
         name = single if len(nodes) == 1 and nodes[0]["kind"] == "file" else f"{single}.zip"
-        path = self._save_as(name)
+        path = self._save_as(name) if ask else downloads_folder() / name
         if path:
-            self.transfers.download(nodes, path)
+            self.transfers.download(nodes, path, keep=not ask)
 
     def download_version(self, node: dict, version: dict) -> None:
         stem, dot, ext = node["name"].rpartition(".")
@@ -823,8 +830,7 @@ class Window(QMainWindow):
             self.transfers.fetch(url, path, version=version["number"])
 
     def _save_as(self, name: str) -> Path | None:
-        folder = Path.home() / "Downloads"
-        path, _ = QFileDialog.getSaveFileName(self, "Save as", str((folder if folder.is_dir() else Path.home()) / name))
+        path, _ = QFileDialog.getSaveFileName(self, "Save as", str(downloads_folder() / name))
         return Path(path) if path else None
 
     # ---- opening ------------------------------------------------------------------
