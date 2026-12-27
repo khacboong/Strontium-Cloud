@@ -37,19 +37,29 @@ const gate = (title, inner, submit) => {
 const submitButton = (label) => el("button", { class: "btn primary" }, label);
 const input = (props) => el("input", { required: true, autocapitalize: "none", ...props });
 
+/** The field for the second factor. show() takes the server's "need_code" answer, which says where the code is. */
+function codeEntry() {
+  const code = el("input", { autocomplete: "one-time-code", autocapitalize: "none" }), hint = el("div", { class: "muted small", role: "status" });
+  const again = el("button", { class: "link-btn", type: "button", onclick: () => { code.value = ""; code.form.requestSubmit(); } }, "Send a new code");
+  const box = el("div", { class: "col tight" }, field("Two-factor code", code), hint, again);
+  box.style.display = "none";
+  return { code, box, show: (e) => {
+    box.style.display = "";
+    hint.textContent = e.by === "email" ? e.message : "From your authenticator app, or a recovery code.";
+    again.style.display = e.by === "email" ? "" : "none";
+    code.focus();
+  } };
+}
 function signIn(info, note = "") {
   const user = input({ autocomplete: "username" }), password = input({ type: "password", autocomplete: "current-password" });
-  const code = el("input", { autocomplete: "one-time-code" }), codeField = field("Two-factor code", code, "From your authenticator app, or a recovery code.");
-
-  codeField.style.display = "none";
-  gate(`Sign in to ${info.name}`, [note && el("p", { role: "status" }, note), field("Username", user), field("Password", password), codeField,
+  const second = codeEntry();
+  gate(`Sign in to ${info.name}`, [note && el("p", { role: "status" }, note), field("Username", user), field("Password", password), second.box,
     el("div", { class: "col tight" }, submitButton("Sign in"), info.signup !== "off" && el("button", { class: "btn", type: "button", onclick: () => signUpPage(info) }, "Create an account"), el("button", { class: "link-btn", type: "button", onclick: () => joinPage("", info.providers) }, "I have an invite code")), providerButtons(info.providers)].filter(Boolean),
   async () => {
-    try { await post("/login", { username: user.value, password: password.value, code: code.value, device: deviceName() }); } catch (e) {
+    try { await post("/login", { username: user.value, password: password.value, code: second.code.value, device: deviceName() }); } catch (e) {
       if (e.code !== "need_code") throw e;
-      codeField.style.display = "";
-      code.focus();
-      throw new Error("Enter the code from your authenticator app.");
+      second.show(e);
+      return;
     }
     start();
   });
@@ -68,6 +78,7 @@ function signUpPage(info) {
 async function finishLogin(info, ticket) {
   const from = started(), name = NAMES[from?.provider];
   if (!from) { signIn(info, "This sign-in was started in another tab or browser. Try again here."); return false; }
+  const second = codeEntry();
   const send = (code = "") => post("/auth/finish", { ticket, secret: from.secret, code, device: deviceName() });
   try {
     const done = await send();
@@ -77,9 +88,12 @@ async function finishLogin(info, ticket) {
   } catch (e) {
     if (from.link) { location.hash = "#/settings/security"; setTimeout(() => toast(e.message), 600); return true; }
     if (e.code !== "need_code") { signIn(info, e.message); return false; }
+    second.show(e);
   }
-  const code = input({ autocomplete: "one-time-code" });
-  gate("Two-factor login", [field("Two-factor code", code, "From your authenticator app, or a recovery code."), submitButton("Sign in")], async () => { await send(code.value); start(); });
+  gate("Two-factor login", [second.box, submitButton("Sign in")], async () => {
+    try { await send(second.code.value); } catch (e) { if (e.code !== "need_code") throw e; second.show(e); return; }
+    start();
+  });
   return false;
 }
 function joinPage(invite, providers) {

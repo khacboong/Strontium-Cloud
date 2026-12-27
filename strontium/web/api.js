@@ -1,7 +1,7 @@
 // Talks to the server. The session is an HttpOnly cookie that scripts can't read.
 
 export class ApiError extends Error {
-  constructor(status, body) { super(body.message || "Something went wrong."); this.status = status; this.code = body.code; }
+  constructor(status, body) { super(body.message || "Something went wrong."); this.status = status; this.code = body.code; this.by = body.by; }
 }
 export const events = new EventTarget();
 

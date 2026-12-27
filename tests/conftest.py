@@ -1,12 +1,17 @@
 import hashlib
 import io
+import os
+import re
 import socket
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
+from aiosmtpd.controller import Controller
+from aiosmtpd.smtp import AuthResult
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for build_client.py
 
@@ -15,6 +20,7 @@ from starlette.testclient import TestClient
 from strontium.client.api import ApiError, CloudClient, probe
 from strontium.server.app import Gate, create_app
 from strontium.server.context import Cloud
+from strontium.server.tls import ensure_certificate
 
 PASSWORD = "correct horse battery"
 
@@ -112,13 +118,48 @@ def free_port():
         return s.getsockname()[1]
 
 
+class Mailbox:
+    """A mail server like the one of Gmail: encrypted, and with a password."""
+
+    def __init__(self, folder):
+        cert, key = ensure_certificate(folder)
+        self.cert, self.emails = str(cert), []
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        self.port = free_port()
+        self.account = {"host": "localhost", "port": self.port, "username": "cloud@example.com", "password": "right pass word"}
+        self.controller = Controller(self, "localhost", self.port, tls_context=tls, require_starttls=True, auth_required=True, authenticator=self.check)
+
+    def check(self, server, session, envelope, mechanism, data):
+        right = (data.login, data.password) == (b"cloud@example.com", b"right pass word")
+        return AuthResult(success=right, handled=False)
+
+    async def handle_DATA(self, server, session, envelope):
+        self.emails.append((envelope.rcpt_tos[0], envelope.content.decode()))
+        return "250 OK"
+
+    def code(self, to):
+        """The code in the last email, which has to be to this address."""
+        address, text = self.emails[-1]
+        assert address == to
+        return re.search(r"^(\d{6})\r?$", text, re.M)[1]
+
+
+@pytest.fixture(scope="session")
+def mailbox(tmp_path_factory):
+    made = Mailbox(tmp_path_factory.mktemp("mailbox"))
+    made.controller.start()
+    yield made
+    made.controller.stop()
+
+
 @pytest.fixture(scope="module")
-def server(tmp_path_factory):
+def server(tmp_path_factory, mailbox):
     port, funnel = free_port(), free_port()
     data = tmp_path_factory.mktemp("server")
     command = [sys.executable, "-m", "strontium.server", "--data", str(data), "--host", "127.0.0.1", "--port", str(port),
                "--funnel-port", str(funnel)]  # fmt: skip
-    process = subprocess.Popen(command)
+    process = subprocess.Popen(command, env={**os.environ, "SSL_CERT_FILE": mailbox.cert})
     address = f"https://127.0.0.1:{port}"
     for _ in range(100):
         try:

@@ -44,9 +44,9 @@ for _ext, _type in {
 class CloudError(Exception):
     """An error with a message that is meant for the person using the app."""
 
-    def __init__(self, status: int, message: str, code: str = "error"):
+    def __init__(self, status: int, message: str, code: str = "error", **more):
         super().__init__(message)
-        self.status, self.message, self.code = status, message, code
+        self.status, self.message, self.code, self.more = status, message, code, more
 
 
 def not_found() -> CloudError:

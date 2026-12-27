@@ -54,7 +54,7 @@ def create_app(cloud: Cloud) -> FastAPI:
 
     @app.exception_handler(CloudError)
     async def cloud_error(_: Request, e: CloudError) -> JSONResponse:
-        return JSONResponse({"message": e.message, "code": e.code}, e.status)
+        return JSONResponse({**e.more, "message": e.message, "code": e.code}, e.status)
 
     @app.exception_handler(RequestValidationError)
     async def bad_request(_: Request, e: RequestValidationError) -> JSONResponse:

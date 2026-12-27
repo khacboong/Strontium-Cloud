@@ -31,6 +31,7 @@ from .context import (
 )  # fmt: skip
 from .db import new_id, now
 from .files import CloudError, not_found
+from .mail import check_address, send
 
 router = APIRouter(prefix="/api")
 WEAK = {"password", "passwort", "strontium", "qwertyuiop", "1234567890", "0123456789", "iloveyou12", "letmein123"}
@@ -194,7 +195,7 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
         raise CloudError(403, "The owner has turned off this account.", "disabled")
     if user["totp_on"]:
         if not body.code.strip():
-            raise CloudError(401, "Enter the code from your authenticator app.", "need_code")
+            raise ask_code(cloud, user["id"])
         if not check_second_factor(cloud, user["id"], body.code):
             raise wrong("That code is wrong or was already used.", "wrong_code")
     elif via_funnel(request) and cloud.db.get_setting("outside_needs_2fa", False):
@@ -204,11 +205,25 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
     return signed_in(request, response, start_session(cloud, user["id"], body.device, trusted))
 
 
+def ask_code(cloud: Cloud, user_id: str) -> CloudError:
+    """The answer to the right password without a code. Sends the code if it goes by email."""
+    email = cloud.mail.address(user_id)
+    if email is None:
+        return CloudError(401, "Enter the code from your authenticator app.", "need_code", by="app")
+    try:
+        said = cloud.mail.new(user_id, email)
+    except CloudError as e:
+        said = f"{e.message} A recovery code works too." if e.code == "throttled" else "The code couldn't be sent. Try again later, or use a recovery code."
+    return CloudError(401, said, "need_code", by="email")
+
+
 def check_second_factor(cloud: Cloud, user_id: str, code: str) -> bool:
     with cloud.db.tx() as c:
         user = cloud.db.one("SELECT * FROM users WHERE id=?", user_id)
-        step = security.check_totp(user["totp_secret"], code, user["totp_last"])
-        if step:
+        if cloud.mail.address(user_id):
+            if cloud.mail.check(user_id, code):
+                return True
+        elif step := security.check_totp(user["totp_secret"], code, user["totp_last"]):
             c.execute("UPDATE users SET totp_last=? WHERE id=?", (step, user_id))
             return True
         used = c.execute(
@@ -327,6 +342,7 @@ def get_me(request: Request, me: User = Depends(current_user)) -> dict:
         "link": funnel.url or cloud.lan_url or str(request.base_url).rstrip("/"),
         "session_id": me.session_id,
         "waiting": cloud.db.one("SELECT COUNT(*) AS n FROM signups")["n"] if me.is_owner else 0,
+        "codes_to": cloud.mail.address(me.id), "can_mail": cloud.mail.account is not None,
     }  # fmt: skip
 
 
@@ -390,11 +406,22 @@ def change_password(
 
 
 @router.post("/me/2fa/start")
-def start_2fa(request: Request, password: str = Body("", embed=True), me: User = Depends(current_user)) -> dict:
+def start_2fa(
+    request: Request, password: str = Body("", embed=True), email: str = Body("", embed=True, max_length=300), me: User = Depends(current_user)
+) -> dict:
+    """With an email address the codes go there, otherwise they come from an authenticator app."""
     cloud = cloud_of(request)
     recheck_password(cloud, me, password)
     if me.row["totp_on"]:
         raise CloudError(409, "Two-factor login is already on.", "exists")
+    if email:
+        email = check_address(email)
+        if cloud.mail.pending.get(me.id) != email:
+            cloud.mail.drop(me.id)  # a code proves only the address it went to
+        said = cloud.mail.new(me.id, email)
+        cloud.mail.pending[me.id] = email
+        return {"sent": said}
+    cloud.mail.drop(me.id)
     secret = pyotp.random_base32()
     with cloud.db.tx() as c:
         c.execute("UPDATE users SET totp_secret=? WHERE id=?", (secret, me.id))
@@ -405,16 +432,26 @@ def start_2fa(request: Request, password: str = Body("", embed=True), me: User =
 @router.post("/me/2fa/confirm")
 def confirm_2fa(request: Request, code: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
-    if me.row["totp_on"] or not me.row["totp_secret"]:
+    email = cloud.mail.pending.get(me.id)
+    if me.row["totp_on"] or not (email or me.row["totp_secret"]):
         raise CloudError(409, "Start the setup again.", "bad_state")
-    step = security.check_totp(me.row["totp_secret"], code, 0)
-    if step is None:
-        raise CloudError(400, "That code is wrong. Check the clock on your phone and try again.", "wrong_code")
+    if email:
+        step = 0
+        if not cloud.mail.check(me.id, code):
+            raise CloudError(400, "That code is wrong or too old. After a few wrong ones you need a new code.", "wrong_code")
+    else:
+        step = security.check_totp(me.row["totp_secret"], code, 0)
+        if step is None:
+            raise CloudError(400, "That code is wrong. Check the clock on your phone and try again.", "wrong_code")
     codes = [security.new_code() for _ in range(8)]
     with cloud.db.tx() as c:
         c.execute("UPDATE users SET totp_on=1, totp_last=? WHERE id=?", (step, me.id))
+        if email:
+            c.execute("UPDATE users SET totp_secret=NULL WHERE id=?", (me.id,))
+            c.execute("INSERT OR REPLACE INTO mail_codes VALUES (?,?)", (me.id, email))
         c.execute("DELETE FROM recovery_codes WHERE user_id=?", (me.id,))
         c.executemany("INSERT INTO recovery_codes VALUES (?,?)", [(me.id, security.digest(code)) for code in codes])
+    cloud.mail.drop(me.id)
     return {"recovery_codes": codes}
 
 
@@ -430,6 +467,8 @@ def clear_2fa(cloud: Cloud, user_id: str) -> None:
     with cloud.db.tx() as c:
         c.execute("UPDATE users SET totp_on=0, totp_secret=NULL, totp_last=0 WHERE id=?", (user_id,))
         c.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM mail_codes WHERE user_id=?", (user_id,))
+    cloud.mail.drop(user_id)
 
 
 @router.post("/qr")
@@ -698,4 +737,56 @@ def set_funnel(body: FunnelBody, request: Request, me: User = Depends(owner_only
 @router.patch("/admin/settings")
 def set_settings(request: Request, name: str = Body(embed=True, min_length=1, max_length=60), me: User = Depends(owner_only)) -> dict:
     cloud_of(request).db.set_setting("name", name.strip())
+    return {"ok": True}
+
+
+# ---- the mail account that sends the codes ------------------------------------
+
+
+@router.get("/admin/mail")
+def get_mail(request: Request, me: User = Depends(owner_only)) -> dict:
+    """The password stays here. The page only learns that there is one."""
+    cloud = cloud_of(request)
+    saved = cloud.mail.account
+    users = cloud.db.all("SELECT u.display_name FROM mail_codes m JOIN users u ON u.id=m.user_id ORDER BY u.display_name")
+    shown = {k: v for k, v in (saved or {}).items() if k != "password"}
+    return {"on": saved is not None, "used_by": [u["display_name"] for u in users], **shown}
+
+
+class MailBody(BaseModel):
+    host: str = Field(max_length=253, pattern=r"^\s*[A-Za-z0-9.-]+\s*$")
+    port: int = Field(587, ge=1, le=65535)
+    username: str = Field(max_length=300)
+    password: str = Field("", max_length=1000)
+    sender: str = Field("", max_length=300)
+
+
+@router.put("/admin/mail")
+def set_mail(body: MailBody, request: Request, me: User = Depends(owner_only)) -> dict:
+    """Saved only after a test email really went out."""
+    cloud = cloud_of(request)
+    old, host, username = cloud.mail.account, body.host.strip().lower(), body.username.strip()
+    same = old and (old["host"], old["port"], old["username"]) == (host, body.port, username)
+    # The saved password only ever goes to the server it was entered for.
+    password = body.password or (old["password"] if same else "")
+    if host == "smtp.gmail.com":
+        password = "".join(password.split())  # Google shows app passwords with spaces
+    if not username or not password:
+        raise CloudError(400, "Enter the username and the password.", "bad_request")
+    sender = check_address(body.sender or username)
+    account = {"host": host, "port": body.port, "username": username, "password": password, "sender": sender}
+    name = cloud.db.get_setting("name", "Strontium Cloud")
+    send(account, sender, name, f"{name} can send email now", "This is a test. People can now get their two-factor codes by email.")
+    cloud.db.set_setting("mail", account)
+    return get_mail(request, me)
+
+
+@router.delete("/admin/mail")
+def remove_mail(request: Request, me: User = Depends(owner_only)) -> dict:
+    cloud = cloud_of(request)
+    users = get_mail(request, me)["used_by"]
+    if users:
+        raise CloudError(409, f"These people get their codes by email and couldn't sign in any more: {', '.join(users[:10])}. Turn off their two-factor login first.", "in_use")
+    with cloud.db.tx() as c:
+        c.execute("DELETE FROM settings WHERE key='mail'")
     return {"ok": True}

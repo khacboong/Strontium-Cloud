@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'member',      -- owner | member
     disabled INTEGER NOT NULL DEFAULT 0,
     totp_secret TEXT,
-    totp_on INTEGER NOT NULL DEFAULT 0,
+    totp_on INTEGER NOT NULL DEFAULT 0,       -- two-factor login is on, with an app or by email
     totp_last INTEGER NOT NULL DEFAULT 0,     -- last accepted time step, stops replays
     avatar BLOB,
     created_at REAL NOT NULL
@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS signups (             -- people who wait for the owne
 CREATE TABLE IF NOT EXISTS recovery_codes (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     code_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_codes (          -- people whose two-factor codes come by email instead of from an app
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS identities (          -- Google and Microsoft accounts that people sign in with
     provider TEXT NOT NULL,

@@ -32,6 +32,7 @@ from .dialogs import (
     gb_input,
     groups_pane,
     link_base,
+    mail_codes_setup,
     manage_user,
     number,
     pair_dialog,
@@ -227,10 +228,21 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         on = me["two_factor"]
         toggle = (
             button("Turn off", lambda: ask(page, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True) if has else turn_off(""), "danger") if on
-            else button("Turn on", lambda: ask(page, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True) if has else turn_on(""), "primary")
+            else button("Use an app", lambda: ask(page, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True) if has else turn_on(""), "primary")
         )  # fmt: skip
+        by_mail = None
+        if not on and me.get("can_mail"):
+            known = next((p["email"] for p in ways["providers"] if p["email"]), "")
+            by_mail = button("Use email", lambda: mail_codes_setup(page, client, has, known, page.panes["security"].reload), icon="mail")
+        if not on:
+            about = "Signing in also asks for a code, from an authenticator app on your phone or by email. The app is safer: whoever gets into your mailbox also gets your codes."
+        elif me.get("codes_to"):
+            about = f"Signing in also asks for a code that is emailed to {me['codes_to']}."
+        else:
+            about = "Signing in also asks for a code from your authenticator app."
         yield card(row((label("Two-factor login", "strong"), 1), label("On" if on else "Off", "pill-ok" if on else "pill-warn")),
-                   label("Signing in also asks for a code from an authenticator app on your phone.", "muted", wrap=True), row(toggle, "stretch"))  # fmt: skip
+                   label(about, "muted", wrap=True), row(toggle, by_mail, "stretch"),
+                   label("To also offer codes by email, set up Email under Server.", "muted", wrap=True) if me["role"] == "owner" and not on and not me.get("can_mail") else None)  # fmt: skip
         old, new = text_input(password=True), text_input(password=True)
         said = label("", "muted")
 
@@ -408,6 +420,35 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             row(button("Save" if p["on"] else "Check and turn on", save, "primary"), button("Turn off", off, "danger") if p["on"] else None, "stretch"),
         )  # fmt: skip
 
+    def mail(m):
+        pane = page.panes["mail"]
+        host, port, user = text_input(m.get("host", "smtp.gmail.com")), text_input(str(m.get("port", 587))), text_input(m.get("username", ""))
+        password = text_input(password=True, hint="Saved. Leave empty to keep it" if m["on"] else "")
+        sender = text_input(m.get("sender", ""), hint="Same as the username")
+        port.setFixedWidth(90)
+
+        def save() -> None:
+            body = {"host": host.text(), "port": int(number(port.text()) or 0), "username": user.text(), "password": password.text(), "sender": sender.text()}
+            page.attempt(lambda: client.put("/admin/mail", **body), done, go)
+
+        def done(_) -> None:
+            window.toast("The test email is on its way.")
+            pane.reload()
+
+        go = button("Test and save" if m["on"] else "Test and turn on", save, "primary")
+        off = button("Turn off", lambda: act(pane, lambda: client.delete("/admin/mail")), "danger") if m["on"] else None
+        yield label("Your cloud sends two-factor codes through a mail account of yours. People can then choose email under Password and security.", wrap=True)
+        yield card(
+            row((label("Mail account", "strong"), 1), label("On" if m["on"] else "Off", "pill-ok" if m["on"] else "pill")),
+            label("With Gmail, the username is your Gmail address, and the password is an app password. Google only offers those when 2-Step Verification is on. Your normal password doesn't work.", "muted", wrap=True),
+            row(button("Open Google's page for app passwords", lambda: QDesktopServices.openUrl(QUrl("https://myaccount.google.com/apppasswords")), icon="globe"), "stretch"),
+            row(field("Mail server (SMTP)", host), field("Port", port)), field("Username", user), field("Password", password), field("Sender address", sender),
+            label("A test email goes to the sender address, and nothing is saved unless that works. The password stays on this server and is never shown again.", "muted", wrap=True),
+            row(go, off, "stretch"),
+        )  # fmt: skip
+        if m["used_by"]:
+            yield label(f"These people get their codes by email: {', '.join(m['used_by'])}.", "muted", wrap=True)
+
     def installs(found):
         this = system_id()
         yield label("Install Strontium Cloud as an app on another computer. It comes from your own cloud, and updates itself.", "muted", wrap=True)
@@ -455,6 +496,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             add("Server", "people", "people", "People", Pane(lambda: (client.get("/admin/users"), client.get("/admin/signups")), people)),
             add("Server", "invites", "plus", "Invites", Pane(lambda: (client.get("/admin/invites"), client.get("/admin/signups")), invites)),
             add("Server", "providers", "key", "Google and Microsoft", Pane(lambda: client.get("/admin/providers"), providers)),
+            add("Server", "mail", "mail", "Email", Pane(lambda: client.get("/admin/mail"), mail)),
             add("Server", "groups", "people", "Groups", groups_pane(client, me)),
             add("Server", "funnel", "globe", "Funnel", FunnelPane(client, changed)),
         ]

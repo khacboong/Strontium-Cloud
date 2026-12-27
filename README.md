@@ -14,6 +14,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - [Build the client app](#build-the-client-app)
 - [Invite people and share](#invite-people-and-share)
 - [Let people sign in with Google or Microsoft](#let-people-sign-in-with-google-or-microsoft)
+- [Send two-factor codes by email](#send-two-factor-codes-by-email)
 - [Select, move and download](#select-move-and-download)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
@@ -29,7 +30,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Previews for photos, videos, music, PDFs, Office files, text and code
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
-- Accounts with 30 GB each (you can change it), sign-up with your approval, sign-in with Google or Microsoft, two-factor login and groups, plus shared drives
+- Accounts with 30 GB each (you can change it), sign-up with your approval, sign-in with Google or Microsoft, two-factor login with an app or by email, and groups, plus shared drives
 - Sharing with people, with keys, or with public links that can have a password and an end date
 - Folder sync and photo backup in the desktop app
 - Light and dark mode, and a color of your choice
@@ -204,6 +205,19 @@ Optional. Someone you already approved gets straight in with one click. Someone 
 - **Two-factor login:** the one on someone's Google or Microsoft account protects this way in. If they also turned on two-factor login here, its code is still asked for. **Require two-factor login from outside** also still applies, because Google and Microsoft don't reliably say whether they asked for a second step.
 - The secret stays in the server's database. It is never shown again, printed, or built into the client.
 
+## Send two-factor codes by email
+
+Optional. Two-factor login works with an authenticator app without any setup. If you also want to offer codes by email, your cloud needs a mail account to send them from:
+
+1. Open **Settings > Email** as the owner.
+2. For Gmail, keep `smtp.gmail.com` and port `587`. The username is your Gmail address. The password is an [app password](https://myaccount.google.com/apppasswords), which Google only offers when 2-Step Verification is on for your account. Another mail account works too, if it has SMTP with a password.
+3. Press **Test and turn on**. A test email goes to your own address, and nothing is saved unless that works.
+
+After that, everyone finds **Use email** under **Settings > Password and security**. They can use any email address. A code works once, for 10 minutes, and five codes an hour are sent at most. If no email arrives, a recovery code still gets them in.
+
+- **The app is safer than email.** Someone who gets into your mailbox also gets your codes. This matters most if you sign in with Google and get the codes in the same Gmail account.
+- The mail password stays in the server's database, in your storage folder. It is never shown again, printed, built into the client or part of this project's files. It is only sent encrypted, to the mail server you entered.
+
 ## Select, move and download
 
 - **Several files:** drag a box over them. In the list, start on an empty part of a row, because dragging a name or an icon moves the file. Hold Shift or Ctrl (Mac: Cmd) to add to what is selected. Ctrl+A selects everything. On a phone, hold one file, close the menu, then tap the others.
@@ -284,7 +298,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
 | "Port 8765 is already in use" | It is already running. Look in the tray. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
-| Someone lost their two-factor phone | They can use a recovery code, or the owner turns it off under **Settings > People > Manage**. |
+| Someone lost their two-factor phone or mailbox | They can use a recovery code, or the owner turns it off under **Settings > People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
 
 **When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.
@@ -295,7 +309,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 - **Live editing is for text, Markdown and code.** Word, Excel and PowerPoint files open as previews. To change one, edit it in a synced folder.
 - Search looks inside text and Office files, but not inside PDFs or pictures.
 - On the server's computer, the app is started from the project folder. The client is a normal app in a ZIP, without an installer.
-- Every change is tested automatically on macOS. The built client and its updates are also tested on Windows and Linux. **Not tested yet:** the Windows start script, the tunnels with real Tailscale, Cloudflare and ngrok accounts, sign-in with real Google and Microsoft accounts, and real WebDAV phone apps.
+- Every change is tested automatically on macOS. The built client and its updates are also tested on Windows and Linux. **Not tested yet:** the Windows start script, the tunnels with real Tailscale, Cloudflare and ngrok accounts, sign-in with real Google and Microsoft accounts, email through a real mail account such as Gmail, and real WebDAV phone apps.
 
 ## For developers
 

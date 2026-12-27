@@ -26,7 +26,7 @@ from .browser_login import NAMES, BrowserLogin
 from .dialogs import this_device
 from .settings import choose_storage
 from .tasks import message_of, run
-from .widgets import Attempts, button, card, clear, field, label, row, size_text, text_input
+from .widgets import Attempts, button, card, clear, col, field, label, row, size_text, text_input
 
 
 def known(url: str, cert: str | None) -> dict:
@@ -231,9 +231,9 @@ class Gate(Attempts, QWidget):
 
         def failed(e: ApiError) -> None:
             if e.code == "need_code":
-                code = text_input()
-                self._form(found, "Two-factor login", "/auth/finish", "Sign in", {"code": ("Two-factor code", code, "From your authenticator app, or a recovery code.")},
-                           [row(button("Back", lambda: self.login(found), "link"), "stretch")], fixed=answer)  # fmt: skip
+                box, show = self._code_box()
+                self._form(found, "Two-factor login", "/auth/finish", "Sign in", {}, [row(button("Back", lambda: self.login(found), "link"), "stretch")], box, show, fixed=answer)
+                show(e)
             else:
                 self.login(found, message_of(e))
 
@@ -255,9 +255,35 @@ class Gate(Attempts, QWidget):
 
         run(self.box, work, ok, failed)
 
+    def _code_box(self) -> tuple[QWidget, Callable[[ApiError], bool]]:
+        """The field for the second factor. The second value shows it for the server's "need_code" answer, which says where the code is."""
+        code, hint = text_input(), label("", "muted", wrap=True)
+        code.setObjectName("code")
+
+        def new() -> None:
+            code.clear()
+            self.submit.click()
+
+        again = button("Send a new code", new, "link")
+        box = QWidget()
+        box.setLayout(col(field("Two-factor code", code), hint, row(again, "stretch"), gap=5))
+        box.layout().setContentsMargins(0, 0, 0, 0)
+        box.hide()
+
+        def show(e: ApiError) -> bool:
+            if e.code != "need_code":
+                return False
+            hint.setText(e.message if e.by == "email" else "From your authenticator app, or a recovery code.")
+            again.setVisible(e.by == "email")
+            box.show()
+            code.setFocus()
+            return True
+
+        return box, show
+
     def _form(self, found: dict, title: str, path: str, submit: str, entries: dict, extra: list,
-              late: QWidget | None = None, more: Callable | None = None, intro: QWidget | None = None, fixed: dict | None = None) -> None:  # fmt: skip
-        """entries is {name in the request: (text, input, hint)}. late is a field that more() shows when it's needed."""
+              late: QWidget | None = None, more: Callable[[ApiError], bool] | None = None, intro: QWidget | None = None, fixed: dict | None = None) -> None:  # fmt: skip
+        """entries is {name in the request: (text, input, hint)}. late is a field that more() shows when an answer asks for it."""
 
         late_inputs = late.findChildren(QLineEdit) if late else []
 
@@ -267,9 +293,8 @@ class Gate(Attempts, QWidget):
 
             def failed(e: Exception) -> None:
                 self.submit.setEnabled(True)
-                if more:
-                    more(e)
-                self.say(message_of(e))
+                if not (more and isinstance(e, ApiError) and more(e)):
+                    self.say(message_of(e))
 
             body = {k: v[1].text() for k, v in entries.items()}
             if "invite" in body:
@@ -278,7 +303,8 @@ class Gate(Attempts, QWidget):
 
         go = self._submit(submit, send, *(v[1] for v in entries.values()), *late_inputs)
         self._page(title, intro, *(field(*v) for v in entries.values()), late, self._error(), go, *extra)
-        next(iter(entries.values()))[1].setFocus()
+        for _, entry, *_ in list(entries.values())[:1]:
+            entry.setFocus()
 
     def _certificate(self, found: dict) -> QLabel | None:
         if not found["cert"] or "//localhost" in found["url"]:
@@ -287,22 +313,12 @@ class Gate(Attempts, QWidget):
         return label(text + found["fingerprint"], "muted", wrap=True, select=True)
 
     def login(self, found: dict, note: str = "", good: bool = False) -> None:
-        code = text_input()
-        code.setObjectName("code")
-        code_box = QWidget()
-        code_box.setLayout(field("Two-factor code", code, "From your authenticator app, or a recovery code."))
-        code_box.layout().setContentsMargins(0, 0, 0, 0)
-        code_box.hide()
+        code_box, show_code = self._code_box()
         entries = {"username": ("Username", text_input()), "password": ("Password", text_input(password=True))}
-
-        def failed(e: ApiError) -> None:
-            if e.code == "need_code":
-                code_box.show()
-                code.setFocus()
 
         new = button("Create an account", lambda: self.sign_up(found)) if found["info"].get("signup", "off") != "off" else None
         links = row(button("I have an invite code", lambda: self.join(found), "link"), "stretch", self._change())
-        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [new, links, *self._providers(found)], code_box, failed, label(note, wrap=True) if good else None)
+        self._form(found, f"Sign in to {found['info']['name']}", "/login", "Sign in", entries, [new, links, *self._providers(found)], code_box, show_code, label(note, wrap=True) if good else None)
         if note and not good:
             self.say(note)
 

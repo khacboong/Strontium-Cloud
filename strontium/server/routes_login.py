@@ -44,6 +44,7 @@ from .routes_accounts import (
     MAX_WAITING,
     NO_PASSWORD,
     add_user,
+    ask_code,
     check_second_factor,
     signed_in,
     signup_mode,
@@ -233,8 +234,10 @@ def finish(body: FinishBody, request: Request, response: Response) -> dict:
         guess = f"code {user['id']}"
         cloud.throttle_check(guess)
         if not body.code.strip():
+            asked = ask_code(cloud, user["id"])
+            flow.until = now() + MINUTES * 60  # an email can take a while
             cloud.logins.back(body.ticket, flow)
-            raise CloudError(401, "Enter the code from your authenticator app.", "need_code")
+            raise asked
         if not check_second_factor(cloud, user["id"], body.code):
             cloud.throttle.fail(guess)
             cloud.logins.back(body.ticket, flow)

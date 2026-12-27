@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 from collections.abc import Callable
+from functools import partial
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -217,20 +218,52 @@ def drive_dialog(parent: QWidget, client: CloudClient, drive: dict, changed: Cal
 # ---- profile --------------------------------------------------------------------
 
 
+def show_recovery(box: Dialog, result: dict) -> None:
+    clear(box.column)
+    codes = QPlainTextEdit("\n".join(result["recovery_codes"]))
+    codes.setReadOnly(True)
+    codes.setFixedHeight(190)
+    text = "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you can't get a code."
+    box.fill(label(text, wrap=True), codes, row(button("Copy all", lambda: copy_text(codes.toPlainText()), icon="copy"), "stretch", button("Done", box.accept, "primary")))
+
+
+def mail_codes_setup(parent: QWidget, client: CloudClient, has_password: bool, known: str, changed: Callable) -> None:
+    box = Dialog(parent, "Get codes by email", 460)
+    email, password, code, said = text_input(known), text_input(password=True), text_input(), label("", wrap=True)
+    second = QWidget()
+    second.setLayout(field("Code from the email", code))
+    second.layout().setContentsMargins(0, 0, 0, 0)
+    second.hide()
+    said.hide()
+
+    def sent(answer: dict) -> None:
+        said.setText(answer["sent"])
+        for part in (said, second, on):
+            part.show()
+        ask_again.setText("Send a new code")
+        code.setFocus()
+
+    def send() -> None:
+        box.attempt(lambda: client.post("/me/2fa/start", password=password.text(), email=email.text()), sent, ask_again)
+
+    def confirm_code() -> None:
+        box.attempt(lambda: client.post("/me/2fa/confirm", code=code.text()), partial(show_recovery, box), on)
+
+    ask_again, on = button("Send code", send), button("Turn on", confirm_code, "primary")
+    on.hide()
+    code.returnPressed.connect(confirm_code)
+    box.fill(field("Your email address", email), field("Your password here", password, "The one for this cloud, not for your mailbox.") if has_password else None,
+             said, second, box.error, row("stretch", ask_again, on))  # fmt: skip
+    box.finished.connect(lambda _: changed())
+    box.open()
+
+
 def two_factor_setup(parent: QWidget, client: CloudClient, started: dict, changed: Callable) -> None:
     box = Dialog(parent, "Turn on two-factor login", 460)
     code = text_input()
 
     def confirm_code() -> None:
-        box.attempt(lambda: client.post("/me/2fa/confirm", code=code.text()), show_codes)
-
-    def show_codes(result: dict) -> None:
-        clear(box.column)
-        codes = QPlainTextEdit("\n".join(result["recovery_codes"]))
-        codes.setReadOnly(True)
-        codes.setFixedHeight(190)
-        text = "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you lose your phone."
-        box.fill(label(text, wrap=True), codes, row(button("Copy all", lambda: copy_text(codes.toPlainText()), icon="copy"), "stretch", button("Done", box.accept, "primary")))
+        box.attempt(lambda: client.post("/me/2fa/confirm", code=code.text()), partial(show_recovery, box))
 
     code.returnPressed.connect(confirm_code)
     box.fill(label("Scan this with an authenticator app such as Google Authenticator, Aegis or 1Password. Then enter the code it shows.", wrap=True),
@@ -326,7 +359,7 @@ def manage_user(parent: QWidget, client: CloudClient, u: dict, me: dict, changed
     if u["id"] != me["id"]:
         box.fill(part("Password", "Makes a temporary one and signs them out.", button("Reset", lambda: change({"reset_password": True}, ok=show_password))))
         if u["two_factor"]:
-            box.fill(part("Two-factor login", "Turn it off if they lost their phone.", button("Turn off", lambda: change({"reset_2fa": True}))))
+            box.fill(part("Two-factor login", "Turn it off if they can't get their codes any more.", button("Turn off", lambda: change({"reset_2fa": True}))))
         text = "This person can't sign in. Their files are kept." if u["disabled"] else "Signs them out and keeps their files."
         box.fill(part("Access", text, button("Turn on" if u["disabled"] else "Turn off", lambda: change({"disabled": not u["disabled"]}))))
         warning = f"This deletes the account and {size_text(u['used'])} of files. It can't be undone."

@@ -13,3 +13,11 @@ strontium-data/
 .last-update.tar.gz
 logs/
 parts/
+# Never belongs here: accounts, keys and passwords
+*.db
+*.db-*
+*.pem
+*.key
+*.crt
+.env
+.env.*

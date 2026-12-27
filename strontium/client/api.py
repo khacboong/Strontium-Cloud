@@ -31,9 +31,10 @@ Progress = Callable[[int, int], None]
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str, code: str = "error"):
+    def __init__(self, status: int, message: str, code: str = "error", by: str = ""):
         super().__init__(message)
         self.status, self.message, self.code = status, message, code
+        self.by = by  # with "need_code": whether it comes from an "app" or by "email"
 
 
 class Offline(ApiError):
@@ -166,7 +167,7 @@ class CloudClient:
                 response.read()
                 try:
                     body = response.json()
-                    raise ApiError(response.status_code, str(body["message"]), str(body.get("code", "error")))
+                    raise ApiError(response.status_code, str(body["message"]), str(body.get("code", "error")), str(body.get("by", "")))
                 except (ValueError, KeyError, TypeError) as e:
                     raise ApiError(response.status_code, f"The server answered with error {response.status_code}.") from e
             return response

@@ -115,6 +115,7 @@ const installPane = (owner) => async () => {
 
 /** What this person can change. Each entry is {id, group, icon, label, draw}. */
 export function settingsSections(me, refresh) {
+  const owner = me.role === "owner";
   const account = async () => {
     const name = el("input", { value: me.display_name, maxLength: 80 });
     const file = el("input", { type: "file", accept: "image/*", hidden: true, onchange: () => attempt(async () => {
@@ -137,16 +138,18 @@ export function settingsSections(me, refresh) {
     const error = el("p", { class: "error small" });
     return [
       el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Two-factor login"), el("span", { class: `pill ${now.two_factor ? "ok" : "warn"}` }, now.two_factor ? "On" : "Off")),
-        el("p", { class: "muted" }, "Signing in also asks for a code from an authenticator app on your phone."),
+        el("p", { class: "muted" }, !now.two_factor ? "Signing in also asks for a code, from an authenticator app on your phone or by email. The app is safer: whoever gets into your mailbox also gets your codes."
+          : now.codes_to ? `Signing in also asks for a code that is emailed to ${now.codes_to}.` : "Signing in also asks for a code from your authenticator app."),
         now.two_factor
           ? button("Turn off", async () => {
             const password = has ? await ask("Turn off two-factor login", "Your password", "", "Turn off", "password") : "";
             if (password || !has) await attempt(async () => { await post("/me/2fa/off", { password }); reload(); });
           }, "danger")
-          : button("Turn on", async () => {
+          : el("div", { class: "row wrap" }, button("Use an app", async () => {
             const password = has ? await ask("Turn on two-factor login", "Your password", "", "Continue", "password") : "";
             if (password || !has) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
-          }, "primary")),
+          }, "primary"), now.can_mail && button("Use email", () => mailCodesSetup(has, ways.providers.find((p) => p.email)?.email || "", reload), "", "mail")),
+        !now.two_factor && !now.can_mail && owner && el("p", { class: "muted small" }, "To also offer codes by email, set up Email under Server.")),
       el("div", { class: "card" }, el("h3", {}, has ? "Change password" : "Set a password"), has ? field("Current password", old) : el("p", { class: "muted" }, "You don't need one, but it also lets you sign in without Google or Microsoft."), field("New password", fresh, "At least 10 characters. Your other devices are signed out."), error,
         button(has ? "Change password" : "Set password", () => attempt(async () => { await post("/me/password", { old: old.value, new: fresh.value }); toast("Password changed"); reload(); }, error))),
       ways.providers.length > 0 && el("div", { class: "card" }, el("h3", {}, "Sign in with Google or Microsoft"), el("p", { class: "muted" }, "Connect your account to sign in with one click. If two-factor login is on here, its code is still asked for."),
@@ -225,14 +228,55 @@ export function settingsSections(me, refresh) {
       el("h3", {}, "Your link"), el("p", { class: "muted" }, "Open it in any browser, or enter it in the desktop app."), copyRow(me.link),
       me.fingerprint && [el("h3", {}, "Certificate fingerprint"), el("p", { class: "muted" }, "Browsers warn about the certificate at home, because this cloud made it itself. If they show this fingerprint, it's yours."), el("p", { class: "small" }, me.fingerprint)]];
   };
-  const you = "You", server = "Server", owner = me.role === "owner";
+  const you = "You", server = "Server";
   const list = [
     [you, "profile", "user", "Profile", account], [you, "security", "lock", "Password and security", security], [you, "appearance", "palette", "Appearance", appearance],
     [you, "devices", "laptop", "Devices", devices], [you, "apps", "phone", "Phone and app sync", apps], [you, "install", "download", "Install the app", installPane(owner)], !owner && [you, "groups", "people", "Groups", groupsPane(me)],
     owner && [server, "server", "server", "Name and address", cloudName], owner && [server, "storage", "disk", "Storage folder", storage], owner && [server, "people", "people", "People", people],
-    owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
+    owner && [server, "invites", "plus", "Invites", invites], owner && [server, "providers", "key", "Google and Microsoft", providersPane], owner && [server, "mail", "mail", "Email", mailPane], owner && [server, "groups", "people", "Groups", groupsPane(me)], owner && [server, "funnel", "globe", "Funnel", funnelPane(refresh)],
   ];
   return list.filter(Boolean).map(([group, id, iconName, label, draw]) => ({ group, id, icon: iconName, label, draw }));
+}
+
+function showRecovery(box, { recovery_codes: codes }) {
+  box.querySelector(".body").replaceChildren(el("p", {}, "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you can't get a code."), copyRow(codes.join("\n")));
+  box.querySelector("footer").replaceChildren(button("Done", () => box.close(), "primary"));
+}
+
+function mailCodesSetup(has, known, reload) {
+  const email = el("input", { type: "email", autocomplete: "email", value: known }), password = el("input", { type: "password", autocomplete: "current-password" });
+  const code = el("input", { inputMode: "numeric", autocomplete: "one-time-code" }), said = el("p", { role: "status" }), error = el("p", { class: "error small" });
+  const send = () => attempt(async () => {
+    said.textContent = "Sending…";
+    try { said.textContent = (await post("/me/2fa/start", { password: password.value, email: email.value })).sent; } catch (e) { said.textContent = ""; throw e; }
+    second.hidden = false;
+    footer.replaceChildren(button("Send a new code", send), button("Turn on", turnOn, "primary"));
+    code.focus();
+  }, error);
+  const turnOn = () => attempt(async () => showRecovery(box, await post("/me/2fa/confirm", { code: code.value })), error);
+  const second = el("div", { hidden: true }, field("Code from the email", code));
+  const box = dialog("Get codes by email", [field("Your email address", email), has && field("Your password here", password, "The one for this cloud, not for your mailbox."), said, second, error], { footer: [button("Send code", send, "primary")], onclose: reload });
+  const footer = box.querySelector("footer");
+}
+
+async function mailPane(reload) {
+  const m = await get("/admin/mail"), error = el("p", { class: "error small" });
+  const host = el("input", { value: m.host || "smtp.gmail.com", autocapitalize: "none", spellcheck: false }), port = el("input", { type: "number", min: 1, max: 65535, value: String(m.port || 587) });
+  const user = el("input", { value: m.username || "", autocomplete: "off", autocapitalize: "none" }), password = el("input", { type: "password", autocomplete: "new-password", placeholder: m.on ? "Saved. Leave empty to keep it" : "" });
+  const sender = el("input", { type: "email", value: m.sender || "", placeholder: "Same as the username" });
+  return [
+    el("p", {}, "Your cloud sends two-factor codes through a mail account of yours. People can then choose email under Password and security."),
+    el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Mail account"), el("span", { class: `pill ${m.on ? "ok" : ""}` }, m.on ? "On" : "Off")),
+      el("p", { class: "muted" }, "With Gmail, the username is your Gmail address, and the password is an ", el("a", { href: "https://myaccount.google.com/apppasswords", target: "_blank", rel: "noopener" }, "app password"), ". Google only offers those when 2-Step Verification is on. Your normal password doesn't work."),
+      el("div", { class: "row wrap" }, field("Mail server (SMTP)", host), field("Port", port)), field("Username", user), field("Password", password), field("Sender address", sender), error,
+      el("p", { class: "muted small" }, "A test email goes to the sender address, and nothing is saved unless that works. The password stays on this server and is never shown again."),
+      el("div", { class: "row" }, button(m.on ? "Test and save" : "Test and turn on", () => attempt(async () => {
+        await put("/admin/mail", { host: host.value, port: Number(port.value) || 0, username: user.value, password: password.value, sender: sender.value });
+        toast("The test email is on its way"); reload();
+      }, error), "primary"),
+      m.on && button("Turn off", () => attempt(async () => { await del("/admin/mail"); reload(); }, error), "danger"))),
+    m.used_by.length > 0 && el("p", { class: "muted" }, `These people get their codes by email: ${m.used_by.join(", ")}.`),
+  ];
 }
 
 async function twoFactorSetup({ secret, uri }) {
@@ -243,9 +287,7 @@ async function twoFactorSetup({ secret, uri }) {
       el("p", {}, "Scan this with an authenticator app such as Google Authenticator, Aegis or 1Password. Then enter the code it shows."),
       image, el("div", { class: "muted small" }, "Or type this secret into the app"), copyRow(secret), field("Code from the app", code), error,
     ], { footer: [button("Turn on", () => attempt(async () => {
-      const { recovery_codes: codes } = await post("/me/2fa/confirm", { code: code.value });
-      box.querySelector(".body").replaceChildren(el("p", {}, "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you lose your phone."), copyRow(codes.join("\n")));
-      box.querySelector("footer").replaceChildren(button("Done", () => box.close(), "primary"));
+      showRecovery(box, await post("/me/2fa/confirm", { code: code.value }));
     }, error), "primary")], onclose: resolve });
   });
 }
@@ -287,7 +329,7 @@ function manageUser(u, me, reload) {
         const result = await change({ reset_password: true }, "Password reset");
         if (result) dialog("Temporary password", [el("p", {}, `Give this to ${u.display_name}. They can change it in Settings, Password and security.`), copyRow(result.temporary_password)]);
       })),
-      u.two_factor && el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Two-factor login"), el("p", { class: "muted" }, "Turn it off if they lost their phone.")), button("Turn off", () => change({ reset_2fa: true }, "Two-factor login turned off"))),
+      u.two_factor && el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Two-factor login"), el("p", { class: "muted" }, "Turn it off if they can't get their codes any more.")), button("Turn off", () => change({ reset_2fa: true }, "Two-factor login turned off"))),
       el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Access"), el("p", { class: "muted" }, u.disabled ? "This person can't sign in. Their files are kept." : "Signs them out and keeps their files.")),
         button(u.disabled ? "Turn on" : "Turn off", () => { change({ disabled: !u.disabled }, "Saved"); box.close(); })),
       el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Delete account"), el("p", { class: "muted" }, "Deletes everything in their private drive for good.")), button("Delete", async () => {

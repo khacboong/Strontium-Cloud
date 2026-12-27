@@ -17,6 +17,7 @@ from .files import ROLE_NAMES, CloudError, Files
 from .funnel import Funnel
 from .live import LiveDocs
 from .logins import Flows
+from .mail import MailCodes
 from .storage import Mover
 
 SESSION_DAYS = 90
@@ -41,6 +42,7 @@ class Cloud:
         self.throttle = security.Throttle(limit=10, window=300)
         self.wide_throttle = security.Throttle(limit=60, window=300)
         self.logins = Flows()
+        self.mail = MailCodes(self.db)
         self.confirmed: dict[str, float] = {}  # when a session was last confirmed by Google or Microsoft
         self.jobs: dict[str, dict] = {}
         self.jobs_lock = threading.Lock()

@@ -313,6 +313,54 @@ def test_two_factor_sign_in(start, server):
     wait(lambda: desktop.window)
 
 
+def test_codes_by_email(start, server, mailbox, request):
+    window = request.getfixturevalue("window")
+    window.open_settings("mail")
+    wait(lambda: shown(window.settings, QAbstractButton, "Test and turn on"))
+    account = mailbox.account
+    fill(window.settings, **{"mail_server_(smtp)": account["host"]}, port=str(account["port"]), username=account["username"], password="wrong")
+    press(window.settings, "Test and turn on")
+    wait(lambda: "doesn't accept this username" in window.settings.error.text())
+    fill(window.settings, password=account["password"])
+    press(window.settings, "Test and turn on")
+    wait(lambda: shown(window.settings, QAbstractButton, "Test and save"))
+
+    code = server.post("/admin/invites")["code"]
+    name = f"mail{time.time_ns() % 10**9}"
+    person = CloudClient(server.home_url, server.cert)
+    person.token = person.post("/join", invite=code, username=name, password=PASSWORD)["token"]
+    Config().set(token=person.token)
+    desktop = start()
+    theirs = wait(lambda: desktop.window)
+    theirs.open_settings("security")
+    press(theirs.settings, "Use email")
+    box = dialog()
+    fill(box, your_email_address="bea@example.com", your_password_here=PASSWORD)
+    press(box, "Send code")
+    wait(lambda: shown(box, QAbstractButton, "Turn on"))
+    fill(box, code_from_the_email="nonsense")
+    press(box, "Turn on")
+    wait(lambda: "wrong" in box.error.text())
+    fill(box, code_from_the_email=mailbox.code("bea@example.com"))
+    press(box, "Turn on")
+    press(box, "Done")
+    wait(lambda: any("emailed to bea@example.com" in w.text() for w in shown(theirs.settings, QLabel)))
+
+    Config().set(token="")
+    desktop = start(server.home_url)
+    press(desktop.gate, "Yes")
+    wait(lambda: shown(desktop.gate, QAbstractButton, "Sign in"))
+    fill(desktop.gate, username=name, password=PASSWORD)
+    press(desktop.gate, "Sign in")
+    wait(lambda: any("b•••@example.com" in w.text() for w in shown(desktop.gate, QLabel)))
+    press(desktop.gate, "Send a new code")
+    wait(lambda: any("just sent" in w.text() for w in shown(desktop.gate, QLabel)))
+    wait(lambda: desktop.gate.submit.isEnabled())
+    fill(desktop.gate, two_factor_code=mailbox.code("bea@example.com"))
+    press(desktop.gate, "Sign in")
+    wait(lambda: desktop.window)
+
+
 def test_folder_goes_up_and_comes_back(window, tmp_path):
     album = tmp_path / "Album"
     (album / "2024" / "empty").mkdir(parents=True)
