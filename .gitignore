@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+strontium-data/
+.venv-*/
+.python-choice.json
+.last-update.tar.gz
+logs/
+parts/
+# Never belongs here: accounts, keys and passwords
+*.db
+*.db-*
+*.pem
+*.key
+*.crt
+.env
+.env.*
