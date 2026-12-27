@@ -13,6 +13,7 @@ a key (that is what --generic does), and finished here.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -23,11 +24,19 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
+if __name__ == "__main__" and not all(importlib.util.find_spec(name) for name in ("PyInstaller", "PySide6", "httpx", "strontium.server", "fastapi")):
+    # Started directly, for example from an editor. The start script installs what is missing and comes back here.
+    if os.environ.get("STRONTIUM_BUILD"):
+        sys.exit("Some packages are still missing. Run ./start.sh build --choose-python (Windows: start.bat build --choose-python).")
+    print("Getting what the build needs first.", flush=True)
+    start = [sys.executable, str(Path(__file__).resolve().with_name("start.py")), "build", *sys.argv[1:]]
+    sys.exit(subprocess.run(start, env={**os.environ, "STRONTIUM_BUILD": "1"}).returncode)
 
-from strontium import __version__, apps
-from strontium.apps import NAME
-from strontium.client.api import ApiError, probe
+import httpx  # noqa: E402
+
+from strontium import __version__, apps  # noqa: E402
+from strontium.apps import NAME  # noqa: E402
+from strontium.client.api import ApiError, probe  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE / "build" / "client"

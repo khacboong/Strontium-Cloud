@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 CHOICE = HERE / ".python-choice.json"  # which Python was picked, and what is installed in it
 LOG = HERE / "logs" / "strontium.log"
 LOG_LIMIT = 2_000_000
-EXTRAS = {"app": "[desktop]", "client": "[desktop]", "server": "", "build": "[desktop,build]"}
+NEEDS = {"app": "PyInstaller", "client": "PySide6", "server": "fastapi", "build": "PyInstaller"}  # what shows that the packages are there
+EXTRAS = {"app": "[desktop,build]", "client": "[desktop]", "server": "", "build": "[desktop,build]"}
 SECRETS = [
     (re.compile(r"#(join|pair|key)=[^\s\"'<>]+"), r"#\1=(hidden)"),
     (re.compile(r"/s/[\w-]{10,}"), "/s/(hidden)"),
@@ -140,17 +141,26 @@ def choose() -> Path:
     return new_env() if ask("Create a new Python environment?", not in_env) else current
 
 
+def has(python: Path, module: str) -> bool:
+    """Whether the packages are really there. Someone may have made the environment again, or removed some."""
+    code = f"import importlib.util, sys; sys.exit(importlib.util.find_spec({module!r}) is None)"
+    return subprocess.run([str(python), "-c", code], cwd=HERE, capture_output=True).returncode == 0
+
+
 def install(python: Path, mode: str, done: dict) -> None:
     """Runs again after an update, and when the app is used for the first time after the server."""
     wanted = hashlib.sha256((HERE / "pyproject.toml").read_bytes()).hexdigest()
-    if done.get(mode) == wanted:
+    if done.get(mode) == wanted and has(python, NEEDS[mode]):
         return
     say("Installing what Strontium Cloud needs. The first time takes a few minutes.")
     package = f"{HERE}{EXTRAS[mode]}"
     # Not quiet, so that everyone can see that it's still busy.
     if run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-e", package], PYTHONWARNINGS="ignore"):
+        if mode == "app" and done.get(mode) == wanted and has(python, "PySide6"):  # only the build tool is missing
+            say("That didn't work, but Strontium Cloud can start without it. It tries again at the next start.")
+            return
         stop("The installation didn't work. The lines above say why. Use --choose-python to pick another Python.")
-    done[mode] = wanted
+    done.update({m: wanted for m in EXTRAS if EXTRAS[m] == EXTRAS[mode]})
     CHOICE.write_text(json.dumps({"python": str(python), "installed": done}, indent=1), "utf-8")
     say("Installed.")
 

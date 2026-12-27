@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,6 +23,8 @@ def start(tmp_path, monkeypatch):
     start.platform.platform()  # runs a program once and remembers the answer
     start.real_run, start.real_popen = start.run, start.subprocess.Popen
     monkeypatch.setattr(start, "is_locked", lambda: False)
+    start.really_has, start.missing = start.has, set()
+    monkeypatch.setattr(start, "has", lambda python, module: module not in start.missing)
     monkeypatch.setattr(sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
     start.ran = []
 
@@ -47,13 +50,52 @@ def test_yes_creates_a_new_one_and_is_remembered(start, tmp_path):
     start.answers = ["what?", "yes"]
     start.main([])
     assert picked(start) == start.python_in(tmp_path / ".venv")
-    assert "venv" in start.ran[0] and "pip" in start.ran[1] and start.ran[1][-1].endswith("[desktop]")
+    assert "venv" in start.ran[0] and "pip" in start.ran[1] and start.ran[1][-1].endswith("[desktop,build]")
     start.ran.clear()
     start.main([])  # doesn't ask or install again
     assert len(start.ran) == 1 and "strontium" in start.ran[0]
     (tmp_path / "pyproject.toml").write_text("two")
     start.main([])  # an update installs again, still without asking
     assert "pip" in start.ran[1]
+
+
+def test_packages_that_are_gone_come_back(start):
+    start.answers = ["yes"]
+    start.main(["build"])
+    start.missing = {"PyInstaller"}
+    start.ran.clear()
+    start.main(["build"])
+    assert "pip" in start.ran[0] and start.ran[0][-1].endswith("[desktop,build]") and start.ran[1][-1] == "build_client.py"
+
+
+def test_an_older_installation_gets_the_build_tool(start, monkeypatch):
+    start.answers = ["yes"]
+    start.main([])
+    start.missing = {"PyInstaller"}
+    start.ran.clear()
+    start.main([])
+    assert "pip" in start.ran[0] and "strontium" in start.ran[1]
+    # Without internet, the cloud still starts.
+    ran = start.run
+    monkeypatch.setattr(start, "run", lambda command, **env: ran(command, **env) or int("pip" in command))
+    start.ran.clear()
+    start.main([])
+    assert "pip" in start.ran[0] and "strontium" in start.ran[1]
+    with pytest.raises(SystemExit):
+        start.main(["build"])
+
+
+def test_packages_are_looked_for(start, monkeypatch):
+    monkeypatch.setattr(start.subprocess, "Popen", start.real_popen)
+    assert start.really_has(Path(sys.executable), "pytest") and not start.really_has(Path(sys.executable), "no_such_package")
+
+
+def test_the_build_started_directly_installs_first(tmp_path):
+    """As from the Run button of an editor, with a Python that has nothing."""
+    (tmp_path / "start.py").write_text("import sys; print('start', *sys.argv[1:])")
+    (tmp_path / "build_client.py").write_bytes((ROOT / "build_client.py").read_bytes())
+    said = subprocess.run([sys.executable, "-S", tmp_path / "build_client.py", "--yes"], capture_output=True, text=True, timeout=60)
+    assert said.stdout.splitlines()[-1] == "start build --yes", said.stderr
 
 
 def test_no_uses_the_old_one(start, tmp_path):
