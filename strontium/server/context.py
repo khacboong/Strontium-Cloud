@@ -44,6 +44,8 @@ class Cloud:
         self.logins = Flows()
         self.mail = MailCodes(self.db)
         self.confirmed: dict[str, float] = {}  # when a session was last confirmed by Google or Microsoft
+        self.verified: dict[str, float] = {}  # when a session last gave a two-factor code
+        self.new_factor: dict[str, tuple[str, str]] = {}  # what someone is setting up: ("app", secret) or ("email", address)
         self.jobs: dict[str, dict] = {}
         self.jobs_lock = threading.Lock()
         self.setup_code = security.new_code()

@@ -213,7 +213,7 @@ Optional. Two-factor login works with an authenticator app without any setup. If
 2. For Gmail, keep `smtp.gmail.com` and port `587`. The username is your Gmail address. The password is an [app password](https://myaccount.google.com/apppasswords), which Google only offers when 2-Step Verification is on for your account. Another mail account works too, if it has SMTP with a password.
 3. Press **Test and turn on**. A test email goes to your own address, and nothing is saved unless that works.
 
-After that, everyone finds **Use email** under **Settings > Password and security**. They can use any email address. A code works once, for 10 minutes, and five codes an hour are sent at most. If no email arrives, a recovery code still gets them in.
+After that, everyone finds **Use email** under **Settings > Password and security**. They can use any email address. A code works once, for 10 minutes, and each person gets ten an hour at most. If no email arrives, a backup code still gets them in.
 
 - **The app is safer than email.** Someone who gets into your mailbox also gets your codes. This matters most if you sign in with Google and get the codes in the same Gmail account.
 - The mail password stays in the server's database, in your storage folder. It is never shown again, printed, built into the client or part of this project's files. It is only sent encrypted, to the mail server you entered.
@@ -265,6 +265,8 @@ No system is unhackable, and this one hasn't been audited by anyone independent.
 - People can make accounts themselves, but these wait for your approval unless you change that. Sign-ups are limited, so nobody can flood the list. Someone who tries a username can find out that it's taken.
 - Passwords are stored as Argon2 hashes, sign-in tokens only as hashes, and repeated wrong guesses are slowed down and blocked.
 - Two-factor login is available to everyone. **Turn it on for the owner before you open Funnel.** You can also require it for every sign-in from outside.
+- Once someone has two-factor login on, every sign-in with a password, Google or Microsoft asks for a code. So does changing the password, the email address for codes or two-factor login itself, connecting or disconnecting Google or Microsoft, connecting another device, and making an app password. A backup code works in all these places. After a right code, that device isn't asked again for five minutes.
+- A device connected by scanning a code, and WebDAV apps with an app password, get in without a code of their own. That is why making either one needs it.
 - Every request checks the person's rights to that one file. Invites, keys and device codes are random and can expire.
 - Uploaded files are never run or shown as web pages on the cloud's address, and ZIP files can't write outside their folder.
 
@@ -298,7 +300,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
 | "Port 8765 is already in use" | It is already running. Look in the tray. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
-| Someone lost their two-factor phone or mailbox | They can use a recovery code, or the owner turns it off under **Settings > People > Manage**. |
+| Someone lost their two-factor phone or mailbox | They can use a backup code, or the owner turns it off under **Settings > People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
 
 **When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.

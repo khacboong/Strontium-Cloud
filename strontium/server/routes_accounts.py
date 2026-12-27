@@ -213,7 +213,7 @@ def ask_code(cloud: Cloud, user_id: str) -> CloudError:
     try:
         said = cloud.mail.new(user_id, email)
     except CloudError as e:
-        said = f"{e.message} A recovery code works too." if e.code == "throttled" else "The code couldn't be sent. Try again later, or use a recovery code."
+        said = f"{e.message} A backup code works too." if e.code == "throttled" else "The code couldn't be sent. Try again later, or use a backup code."
     return CloudError(401, said, "need_code", by="email")
 
 
@@ -306,6 +306,7 @@ def signup(body: SignupBody, request: Request, response: Response) -> dict:
 def make_pairing(request: Request, me: User = Depends(current_user)) -> dict:
     """A one-time code that signs in another device of the same person for ten minutes."""
     cloud, code = cloud_of(request), security.new_code(4)
+    need_code(cloud, me)  # the other device isn't asked for one
     with cloud.db.tx() as c:
         c.execute("INSERT INTO pairings VALUES (?,?,?,?)", (security.digest(code), me.id, me.trusted, now() + 600))
     return {"code": code, "path": f"/#pair={code}", "minutes": 10}
@@ -378,6 +379,38 @@ def get_avatar(user_id: str, request: Request, me: User = Depends(current_user))
     return Response(row["avatar"], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
 
 
+VERIFIED = 300  # seconds that a code lasts for changes on the same device
+
+
+def need_code(cloud: Cloud, me: User) -> None:
+    """Whoever finds an open device, or steals a sign-in, can't take over an account that has two-factor login."""
+    if me.row["totp_on"] and cloud.verified.get(me.session_id, 0) < now() - VERIFIED:
+        raise CloudError(403, "This needs your two-factor code first.", "verify")
+
+
+@router.get("/me/verified")
+def is_verified(request: Request, me: User = Depends(current_user)) -> dict:
+    need_code(cloud_of(request), me)
+    return {"ok": True}
+
+
+@router.post("/me/verify")
+def verify(request: Request, code: str = Body("", embed=True, max_length=100), me: User = Depends(current_user)) -> dict:
+    """Give a two-factor or backup code before a change to the account. Without one, says where to find it."""
+    cloud, key = cloud_of(request), f"code {me.id}"
+    if not me.row["totp_on"]:
+        return {"ok": True}
+    cloud.throttle_check(key)
+    if not code.strip():
+        raise ask_code(cloud, me.id)
+    if not check_second_factor(cloud, me.id, code):
+        cloud.throttle.fail(key)
+        raise CloudError(400, "That code is wrong or was already used.", "wrong_code")
+    cloud.throttle.clear(key)
+    cloud.verified[me.session_id] = now()
+    return {"ok": True}
+
+
 def recheck_password(cloud: Cloud, me: User, password: str) -> None:
     if me.row["password_hash"] == NO_PASSWORD:
         if cloud.confirmed.get(me.session_id, 0) < now() - 600:
@@ -396,6 +429,7 @@ def change_password(
 ) -> dict:
     cloud = cloud_of(request)
     recheck_password(cloud, me, old)
+    need_code(cloud, me)
     check_password_rules(new, me.row["username"])
     hashed = security.hash_password(new)
     with cloud.db.tx() as c:
@@ -409,22 +443,22 @@ def change_password(
 def start_2fa(
     request: Request, password: str = Body("", embed=True), email: str = Body("", embed=True, max_length=300), me: User = Depends(current_user)
 ) -> dict:
-    """With an email address the codes go there, otherwise they come from an authenticator app."""
+    """With an email address the codes go there, otherwise they come from an authenticator app.
+
+    If it is on already, the old way stays until the new one is confirmed."""
     cloud = cloud_of(request)
     recheck_password(cloud, me, password)
-    if me.row["totp_on"]:
-        raise CloudError(409, "Two-factor login is already on.", "exists")
+    need_code(cloud, me)
     if email:
         email = check_address(email)
-        if cloud.mail.pending.get(me.id) != email:
-            cloud.mail.drop(me.id)  # a code proves only the address it went to
-        said = cloud.mail.new(me.id, email)
-        cloud.mail.pending[me.id] = email
+        if cloud.new_factor.get(me.id) != ("email", email):
+            cloud.mail.drop(me.id, setup=True)  # a code proves only the address it went to
+        said = cloud.mail.new(me.id, email, setup=True)
+        cloud.new_factor[me.id] = ("email", email)
         return {"sent": said}
-    cloud.mail.drop(me.id)
+    cloud.mail.drop(me.id, setup=True)
     secret = pyotp.random_base32()
-    with cloud.db.tx() as c:
-        c.execute("UPDATE users SET totp_secret=? WHERE id=?", (secret, me.id))
+    cloud.new_factor[me.id] = ("app", secret)
     uri = pyotp.TOTP(secret).provisioning_uri(me.row["username"], issuer_name=cloud.db.get_setting("name", "Strontium Cloud"))
     return {"secret": secret, "uri": uri}
 
@@ -432,26 +466,28 @@ def start_2fa(
 @router.post("/me/2fa/confirm")
 def confirm_2fa(request: Request, code: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
-    email = cloud.mail.pending.get(me.id)
-    if me.row["totp_on"] or not (email or me.row["totp_secret"]):
+    kind, value = cloud.new_factor.get(me.id, ("", ""))
+    if not kind:
         raise CloudError(409, "Start the setup again.", "bad_state")
-    if email:
+    if kind == "email":
         step = 0
-        if not cloud.mail.check(me.id, code):
+        if not cloud.mail.check(me.id, code, setup=True):
             raise CloudError(400, "That code is wrong or too old. After a few wrong ones you need a new code.", "wrong_code")
     else:
-        step = security.check_totp(me.row["totp_secret"], code, 0)
+        step = security.check_totp(value, code, 0)
         if step is None:
             raise CloudError(400, "That code is wrong. Check the clock on your phone and try again.", "wrong_code")
     codes = [security.new_code() for _ in range(8)]
     with cloud.db.tx() as c:
-        c.execute("UPDATE users SET totp_on=1, totp_last=? WHERE id=?", (step, me.id))
-        if email:
-            c.execute("UPDATE users SET totp_secret=NULL WHERE id=?", (me.id,))
-            c.execute("INSERT OR REPLACE INTO mail_codes VALUES (?,?)", (me.id, email))
+        secret = value if kind == "app" else None
+        c.execute("UPDATE users SET totp_on=1, totp_secret=?, totp_last=? WHERE id=?", (secret, step, me.id))
+        c.execute("DELETE FROM mail_codes WHERE user_id=?", (me.id,))
+        if kind == "email":
+            c.execute("INSERT INTO mail_codes VALUES (?,?)", (me.id, value))
         c.execute("DELETE FROM recovery_codes WHERE user_id=?", (me.id,))
         c.executemany("INSERT INTO recovery_codes VALUES (?,?)", [(me.id, security.digest(code)) for code in codes])
     cloud.mail.drop(me.id)
+    cloud.new_factor.pop(me.id, None)
     return {"recovery_codes": codes}
 
 
@@ -459,6 +495,7 @@ def confirm_2fa(request: Request, code: str = Body(embed=True), me: User = Depen
 def stop_2fa(request: Request, password: str = Body("", embed=True), me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
     recheck_password(cloud, me, password)
+    need_code(cloud, me)
     clear_2fa(cloud, me.id)
     return {"ok": True}
 
@@ -469,6 +506,7 @@ def clear_2fa(cloud: Cloud, user_id: str) -> None:
         c.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM mail_codes WHERE user_id=?", (user_id,))
     cloud.mail.drop(user_id)
+    cloud.new_factor.pop(user_id, None)
 
 
 @router.post("/qr")
@@ -496,6 +534,7 @@ def end_session(session_id: str, request: Request, me: User = Depends(current_us
 def make_app_password(request: Request, name: str = Body(embed=True), me: User = Depends(current_user)) -> dict:
     """For WebDAV apps, which can't do two-factor login."""
     cloud, token = cloud_of(request), security.new_code(6)
+    need_code(cloud, me)
     start_session(cloud, me.id, name, me.trusted, kind="app", token=token)
     return {"username": me.row["username"], "password": token, "path": "/dav/"}
 

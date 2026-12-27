@@ -46,6 +46,7 @@ from .routes_accounts import (
     add_user,
     ask_code,
     check_second_factor,
+    need_code,
     signed_in,
     signup_mode,
     start_session,
@@ -119,6 +120,8 @@ def start(provider: str, body: StartBody, request: Request) -> dict:
     me = authenticate(request) if body.link else None
     if me is None:
         need_open(request)
+    else:
+        need_code(cloud, me)
     key = f"provider {client_ip(request)}"
     cloud.throttle_check(key)
     cloud.wide_throttle.fail(key)
@@ -339,6 +342,7 @@ def my_providers(request: Request, me: User = Depends(current_user)) -> dict:
 @router.delete("/me/providers/{provider}")
 def unlink(provider: str, request: Request, me: User = Depends(current_user)) -> dict:
     cloud = cloud_of(request)
+    need_code(cloud, me)
     with cloud.db.tx() as c:
         count = cloud.db.one("SELECT COUNT(*) AS n FROM identities WHERE user_id=? AND provider<>?", me.id, provider)["n"]
         if me.row["password_hash"] == NO_PASSWORD and not count:

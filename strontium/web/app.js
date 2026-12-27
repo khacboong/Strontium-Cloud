@@ -1,6 +1,6 @@
 // The browser version of Strontium Cloud.
-import { del, events, fitsInZip, get, patch, post, put, safeName, upload, zipFolder } from "./api.js";
-import { driveDialog, pairDialog, shareDialog } from "./dialogs.js";
+import { del, events, fitsInZip, get, patch, post, put, safeName, upload, whenCodeNeeded, zipFolder } from "./api.js";
+import { codeDialog, driveDialog, pairDialog, shareDialog } from "./dialogs.js";
 import { settingsSections } from "./settings.js";
 import { addDownload, addUpload, whenIdle } from "./transfers.js";
 import { NAMES, providerButtons, started } from "./providers.js";
@@ -45,7 +45,7 @@ function codeEntry() {
   box.style.display = "none";
   return { code, box, show: (e) => {
     box.style.display = "";
-    hint.textContent = e.by === "email" ? e.message : "From your authenticator app, or a recovery code.";
+    hint.textContent = e.by === "email" ? e.message : "From your authenticator app, or a backup code.";
     again.style.display = e.by === "email" ? "" : "none";
     code.focus();
   } };
@@ -136,6 +136,7 @@ async function start() {
     gate("Can't open your cloud", [el("p", {}, e.message), el("button", { class: "btn primary" }, "Try again")], start);
   }
 }
+whenCodeNeeded(codeDialog);
 events.addEventListener("signed_out", () => { if (me) { me = null; preview?.close(); start(); } });
 
 setInterval(async () => {

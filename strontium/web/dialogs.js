@@ -124,3 +124,26 @@ export async function pairDialog(me) {
       me.funnel_url ? "" : " Your phone must be on the home network. It will warn about the certificate the first time, because the home computer made it itself."),
   ]);
 }
+
+/** Asks for the two-factor code that a change to the account needs. */
+export function codeDialog() {
+  return new Promise((resolve) => {
+    let right = false;
+    const code = el("input", { autocomplete: "one-time-code", autocapitalize: "none" }), hint = el("div", { class: "muted small", role: "status" }, "One moment…"), error = el("p", { class: "error small" });
+    const where = async () => { // the server says where the code is, and sends it if it goes by email
+      error.textContent = "";
+      try { await post("/me/verify"); } catch (e) {
+        hint.textContent = e.code !== "need_code" ? "" : e.by === "email" ? e.message : "From your authenticator app, or a backup code.";
+        if (e.code !== "need_code") error.textContent = e.message;
+        again.hidden = e.by !== "email";
+      }
+    };
+    const send = () => attempt(async () => { if (code.value.trim()) { await post("/me/verify", { code: code.value }); right = true; box.close(); } }, error);
+    const again = el("button", { class: "link-btn", type: "button", hidden: true, onclick: where }, "Send a new code");
+    code.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+    const box = dialog("Two-factor code", [el("p", {}, "Changes to your account need your two-factor code."), field("Two-factor code", code), hint, again, error],
+      { footer: [button("Cancel", () => box.close()), button("Continue", send, "primary")], onclose: () => resolve(right) });
+    code.focus();
+    where();
+  });
+}

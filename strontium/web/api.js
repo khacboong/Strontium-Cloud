@@ -5,6 +5,10 @@ export class ApiError extends Error {
 }
 export const events = new EventTarget();
 
+let askCode = null;
+/** What asks for the two-factor code when a change to the account needs it. It returns whether the code was right. */
+export const whenCodeNeeded = (ask) => { askCode = ask; };
+
 export async function api(method, path, body, options = {}) {
   const headers = { "X-Strontium": "1" };
   let payload = body;
@@ -21,6 +25,7 @@ export async function api(method, path, body, options = {}) {
   }
   if (!response.ok) {
     const error = new ApiError(response.status, await response.json().catch(() => ({ message: `The server answered with error ${response.status}.` })));
+    if (error.code === "verify" && askCode && await askCode()) return api(method, path, body, options);
     if (error.code === "signed_out") events.dispatchEvent(new Event("signed_out"));
     throw error;
   }

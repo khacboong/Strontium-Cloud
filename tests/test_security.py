@@ -47,6 +47,43 @@ def test_two_factor(home, owner, monkeypatch):
     login(home, 401, code=recovery[0])
 
 
+def test_account_changes_need_a_code(cloud, home, owner, monkeypatch):
+    secret = owner("POST", "/me/2fa/start", json={"password": PASSWORD})["secret"]
+    backup = owner("POST", "/me/2fa/confirm", json={"code": pyotp.TOTP(secret).now()})["recovery_codes"]
+    changes = [
+        ("POST", "/me/password", {"old": PASSWORD, "new": "another long password"}),
+        ("POST", "/me/2fa/start", {"password": PASSWORD}),
+        ("POST", "/me/2fa/start", {"password": PASSWORD, "email": "ada@example.com"}),
+        ("POST", "/me/2fa/off", {"password": PASSWORD}),
+        ("POST", "/me/pair", None), ("POST", "/me/app-passwords", {"name": "x"}), ("DELETE", "/me/providers/google", None),
+    ]  # fmt: skip
+    for method, path, body in changes:
+        assert owner(method, path, 403, json=body)["code"] == "verify", path
+    asked = owner("POST", "/me/verify", 401)
+    assert asked["code"] == "need_code" and asked["by"] == "app"
+    owner("POST", "/me/verify", 400, json={"code": "nonsense"})
+    other = Api(home, login(home, code=backup[1])["token"])
+    owner("POST", "/me/verify", json={"code": backup[0]})
+    owner("GET", "/me/verified")
+    other("GET", "/me/verified", 403)  # it counts for one device only
+    owner("POST", "/me/verify", json={"code": pyotp.TOTP(secret).at(time.time() + 30)})
+    cloud.verified = {k: v - 301 for k, v in cloud.verified.items()}
+    owner("POST", "/me/pair", 403)
+
+    # Another phone: the old one works until the new one is confirmed.
+    owner("POST", "/me/verify", json={"code": backup[2]})
+    new = owner("POST", "/me/2fa/start", json={"password": PASSWORD})["secret"]
+    login(home, code=backup[3])
+    assert cloud.db.one("SELECT totp_secret FROM users")["totp_secret"] == secret
+    owner("POST", "/me/2fa/confirm", json={"code": pyotp.TOTP(new).now()})
+    assert cloud.db.one("SELECT totp_secret FROM users")["totp_secret"] == new
+    login(home, 401, code=backup[4])
+    owner("POST", "/me/2fa/off", json={"password": PASSWORD})
+    login(home)
+    for _ in range(12):
+        owner("POST", "/me/pair")
+
+
 def test_every_route_needs_a_login(home, owner):
     open_routes = {"/api/info", "/api/setup", "/api/login", "/api/join", "/api/signup", "/api/pair", "/", "/s/{token}", "/web/{name}"}
     checked = 0

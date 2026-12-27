@@ -273,7 +273,7 @@ class Gate(Attempts, QWidget):
         def show(e: ApiError) -> bool:
             if e.code != "need_code":
                 return False
-            hint.setText(e.message if e.by == "email" else "From your authenticator app, or a recovery code.")
+            hint.setText(e.message if e.by == "email" else "From your authenticator app, or a backup code.")
             again.setVisible(e.by == "email")
             box.show()
             code.setFocus()

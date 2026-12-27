@@ -63,11 +63,11 @@ def test_guessing_and_flooding_are_limited(home, join, post, monkeypatch):
     for _ in range(5):
         login(home, 401, wrong)
     assert login(home, 401, code)["code"] == "wrong_code", "five wrong ones end it"
-    for i in range(1, 8):
+    for i in range(1, 13):
         later(monkeypatch, 40 if i > 1 else 0)
         said = login(home, 401)
-    assert "Too many codes" in said["message"] and "recovery code" in said["message"]
-    assert len(post.emails) == count + 3  # five in an hour, with the one from turning it on
+    assert "Too many codes" in said["message"] and "backup code" in said["message"]
+    assert len(post.emails) == count + 8  # ten in an hour, with the one from turning it on
 
 
 def test_an_older_code_still_works_when_emails_are_slow(home, join, post, monkeypatch):
@@ -103,9 +103,35 @@ def test_other_ways_in_ask_for_it_too(cloud, home, outside, owner, join, post):
     turn_on(bea, post)
     login(outside, 401)
     login(outside, code=post.code(BEA))
+    bea("POST", "/me/verify", 401)
+    bea("POST", "/me/verify", json={"code": post.code(BEA)})
     bea("POST", "/me/2fa/off", json={"password": PASSWORD})
     assert not bea.me["two_factor"] and bea.me["codes_to"] is None
     login(home)
+
+
+def test_changing_the_address_needs_the_old_and_the_new_one(home, join, post, monkeypatch):
+    bea, new = join("bea"), "new@example.com"
+    old_backup = turn_on(bea, post)
+    change = {"password": PASSWORD, "email": new}
+    count = len(post.emails)
+    assert bea("POST", "/me/2fa/start", 403, json=change)["code"] == "verify" and len(post.emails) == count
+    asked = bea("POST", "/me/verify", 401)
+    assert asked["by"] == "email" and "b•••@example.com" in asked["message"]
+    bea("POST", "/me/verify", json={"code": post.code(BEA)})
+    bea("POST", "/me/2fa/start", json=change)
+    code = post.code(new)
+    login(home, 401)
+    assert post.emails[-1][0] == BEA, "the old address counts until the new one is confirmed"
+    assert login(home, 401, code)["code"] == "wrong_code", "a code for the setup doesn't sign in"
+    bea("POST", "/me/2fa/confirm", 400, json={"code": post.code(BEA)})
+    backup = bea("POST", "/me/2fa/confirm", json={"code": code})["recovery_codes"]
+    assert bea.me["codes_to"] == new
+    later(monkeypatch, 40)
+    login(home, 401)
+    login(home, code=post.code(new))
+    login(home, 401, old_backup[0])
+    login(home, code=backup[0])
 
 
 def test_mail_that_stops_working_leaves_recovery_codes(cloud, home, owner, join, post):
@@ -113,7 +139,7 @@ def test_mail_that_stops_working_leaves_recovery_codes(cloud, home, owner, join,
     assert "Bea" in owner("DELETE", "/admin/mail", 409)["message"]
     cloud.db.set_setting("mail", {**post.account, "sender": BEA, "password": "changed"})
     asked = login(home, 401)
-    assert asked["code"] == "need_code" and "recovery code" in asked["message"]
+    assert asked["code"] == "need_code" and "backup code" in asked["message"]
     login(home, code=recovery[0])
     user = next(u for u in owner("GET", "/admin/users") if u["username"] == "bea")
     owner("PATCH", f"/admin/users/{user['id']}", json={"reset_2fa": True})

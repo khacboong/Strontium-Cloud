@@ -139,16 +139,17 @@ export function settingsSections(me, refresh) {
     return [
       el("div", { class: "card" }, el("div", { class: "row" }, el("h3", { class: "grow" }, "Two-factor login"), el("span", { class: `pill ${now.two_factor ? "ok" : "warn"}` }, now.two_factor ? "On" : "Off")),
         el("p", { class: "muted" }, !now.two_factor ? "Signing in also asks for a code, from an authenticator app on your phone or by email. The app is safer: whoever gets into your mailbox also gets your codes."
-          : now.codes_to ? `Signing in also asks for a code that is emailed to ${now.codes_to}.` : "Signing in also asks for a code from your authenticator app."),
-        now.two_factor
-          ? button("Turn off", async () => {
+          : `Signing in also asks for a code ${now.codes_to ? `that is emailed to ${now.codes_to}` : "from your authenticator app"}. So does every change to your password, two-factor login or other ways to sign in. A backup code works too.`),
+        el("div", { class: "row wrap" },
+          button(!now.two_factor ? "Use an app" : now.codes_to ? "Use an app instead" : "Set up another phone", async () => {
+            const password = has ? await ask("Two-factor login with an app", "Your password", "", "Continue", "password") : "";
+            if (password || !has) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
+          }, now.two_factor ? "" : "primary"),
+          now.can_mail && button(!now.two_factor ? "Use email" : now.codes_to ? "Change email address" : "Use email instead", () => mailCodesSetup(has, ways.providers.find((p) => p.email)?.email || "", reload), "", "mail"),
+          now.two_factor && button("Turn off", async () => {
             const password = has ? await ask("Turn off two-factor login", "Your password", "", "Turn off", "password") : "";
             if (password || !has) await attempt(async () => { await post("/me/2fa/off", { password }); reload(); });
-          }, "danger")
-          : el("div", { class: "row wrap" }, button("Use an app", async () => {
-            const password = has ? await ask("Turn on two-factor login", "Your password", "", "Continue", "password") : "";
-            if (password || !has) await attempt(async () => { await twoFactorSetup(await post("/me/2fa/start", { password })); reload(); });
-          }, "primary"), now.can_mail && button("Use email", () => mailCodesSetup(has, ways.providers.find((p) => p.email)?.email || "", reload), "", "mail")),
+          }, "danger")),
         !now.two_factor && !now.can_mail && owner && el("p", { class: "muted small" }, "To also offer codes by email, set up Email under Server.")),
       el("div", { class: "card" }, el("h3", {}, has ? "Change password" : "Set a password"), has ? field("Current password", old) : el("p", { class: "muted" }, "You don't need one, but it also lets you sign in without Google or Microsoft."), field("New password", fresh, "At least 10 characters. Your other devices are signed out."), error,
         button(has ? "Change password" : "Set password", () => attempt(async () => { await post("/me/password", { old: old.value, new: fresh.value }); toast("Password changed"); reload(); }, error))),
@@ -239,7 +240,7 @@ export function settingsSections(me, refresh) {
 }
 
 function showRecovery(box, { recovery_codes: codes }) {
-  box.querySelector(".body").replaceChildren(el("p", {}, "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you can't get a code."), copyRow(codes.join("\n")));
+  box.querySelector(".body").replaceChildren(el("p", {}, "Two-factor login is on. Keep these backup codes somewhere safe. Each one works once if you can't get a code."), copyRow(codes.join("\n")));
   box.querySelector("footer").replaceChildren(button("Done", () => box.close(), "primary"));
 }
 

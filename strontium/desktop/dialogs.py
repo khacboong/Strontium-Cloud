@@ -223,7 +223,7 @@ def show_recovery(box: Dialog, result: dict) -> None:
     codes = QPlainTextEdit("\n".join(result["recovery_codes"]))
     codes.setReadOnly(True)
     codes.setFixedHeight(190)
-    text = "Two-factor login is on. Keep these recovery codes somewhere safe. Each one works once if you can't get a code."
+    text = "Two-factor login is on. Keep these backup codes somewhere safe. Each one works once if you can't get a code."
     box.fill(label(text, wrap=True), codes, row(button("Copy all", lambda: copy_text(codes.toPlainText()), icon="copy"), "stretch", button("Done", box.accept, "primary")))
 
 

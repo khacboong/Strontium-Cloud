@@ -199,9 +199,11 @@ def sections(window, page: SettingsPage) -> list[tuple]:
                 window.activateWindow()
                 act(page.panes["security"], lambda: client.post("/auth/finish", **answer))
 
-            page.say("")
-            BrowserLogin(page.panes["security"], client, provider, ok, lambda e: page.say(message_of(e)), link=True)
-            window.toast("Sign in on the page that opened in your browser.")
+            def go(_) -> None:
+                BrowserLogin(page.panes["security"], client, provider, ok, lambda e: page.say(message_of(e)), link=True)
+                window.toast("Sign in on the page that opened in your browser.")
+
+            page.attempt(lambda: client.get("/me/verified"), go)
 
         lines = [label("Sign in with Google or Microsoft", "strong"),
                  label("Connect your account to sign in with one click. If two-factor login is on here, its code is still asked for.", "muted", wrap=True)]  # fmt: skip
@@ -226,22 +228,24 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             page.attempt(lambda: client.post("/me/2fa/start", password=password), lambda started: two_factor_setup(page, client, started, page.panes["security"].reload))
 
         on = me["two_factor"]
-        toggle = (
-            button("Turn off", lambda: ask(page, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True) if has else turn_off(""), "danger") if on
-            else button("Use an app", lambda: ask(page, "Turn on two-factor login", "Your password", turn_on, ok="Continue", password=True) if has else turn_on(""), "primary")
-        )  # fmt: skip
+        with_app = on and not me.get("codes_to")
+        text = "Set up another phone" if with_app else "Use an app instead" if on else "Use an app"
+        by_app = button(text, lambda: ask(page, "Two-factor login with an app", "Your password", turn_on, ok="Continue", password=True) if has else turn_on(""), "" if on else "primary")
+        off = button("Turn off", lambda: ask(page, "Turn off two-factor login", "Your password", turn_off, ok="Turn off", password=True) if has else turn_off(""), "danger") if on else None
         by_mail = None
-        if not on and me.get("can_mail"):
+        if me.get("can_mail"):
             known = next((p["email"] for p in ways["providers"] if p["email"]), "")
-            by_mail = button("Use email", lambda: mail_codes_setup(page, client, has, known, page.panes["security"].reload), icon="mail")
+            by_mail = button("Change email address" if on and not with_app else "Use email instead" if on else "Use email", lambda: mail_codes_setup(page, client, has, known, page.panes["security"].reload), icon="mail")
         if not on:
             about = "Signing in also asks for a code, from an authenticator app on your phone or by email. The app is safer: whoever gets into your mailbox also gets your codes."
         elif me.get("codes_to"):
             about = f"Signing in also asks for a code that is emailed to {me['codes_to']}."
         else:
             about = "Signing in also asks for a code from your authenticator app."
+        if on:
+            about += " So does every change to your password, two-factor login or other ways to sign in. A backup code works too."
         yield card(row((label("Two-factor login", "strong"), 1), label("On" if on else "Off", "pill-ok" if on else "pill-warn")),
-                   label(about, "muted", wrap=True), row(toggle, by_mail, "stretch"),
+                   label(about, "muted", wrap=True), row(by_app, by_mail, off, "stretch"),
                    label("To also offer codes by email, set up Email under Server.", "muted", wrap=True) if me["role"] == "owner" and not on and not me.get("can_mail") else None)  # fmt: skip
         old, new = text_input(password=True), text_input(password=True)
         said = label("", "muted")

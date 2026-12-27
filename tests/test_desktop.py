@@ -346,6 +346,19 @@ def test_codes_by_email(start, server, mailbox, request):
     press(box, "Done")
     wait(lambda: any("emailed to bea@example.com" in w.text() for w in shown(theirs.settings, QLabel)))
 
+    # From now on, a change to the account needs a code too.
+    fill(theirs.settings, current_password=PASSWORD, new_password=PASSWORD + "2")
+    press(theirs.settings, "Change password")
+    box = dialog()
+    wait(lambda: any("b•••@example.com" in w.text() for w in shown(box, QLabel)))
+    fill(box, two_factor_code="nonsense")
+    press(box, "Continue")
+    wait(lambda: "wrong" in box.error.text())
+    fill(box, two_factor_code=mailbox.code("bea@example.com"))
+    press(box, "Continue")
+    wait(lambda: any("Password changed" in w.text() for w in shown(theirs.settings, QLabel)))
+    theirs.client.post("/me/password", old=PASSWORD + "2", new=PASSWORD)
+
     Config().set(token="")
     desktop = start(server.home_url)
     press(desktop.gate, "Yes")

@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )  # fmt: skip
 
+from strontium.client.api import CloudClient
+
 from . import theme
 from .tasks import message_of, run
 
@@ -359,7 +361,9 @@ class Attempts:
         def finish(result=None, error=None) -> None:
             if sender:
                 sender.setEnabled(True)
-            if error:
+            if getattr(error, "code", "") == "verify":  # the account has two-factor login
+                ask_code(self, error.client, lambda: self.attempt(work, ok, sender))
+            elif error:
                 self.say(message_of(error))
             elif ok:
                 ok(result)
@@ -396,6 +400,43 @@ class Dialog(Attempts, QDialog):
     def fill(self, *items) -> Dialog:
         _fill(self.column, items)
         return self
+
+
+def ask_code(parent: QWidget, client: CloudClient, done: Callable[[], None]) -> None:
+    """Ask for the two-factor code that a change to the account needs, then go on with done."""
+    box = Dialog(parent, "Two-factor code", 420)
+    code, hint = text_input(), label("One moment…", "muted", wrap=True)
+
+    def where() -> None:
+        """The server says where the code is, and sends it if it goes by email."""
+
+        def told(e: Exception) -> None:
+            if getattr(e, "code", "") == "need_code":
+                hint.setText(e.message if e.by == "email" else "From your authenticator app, or a backup code.")
+                again.setVisible(e.by == "email")
+            else:
+                hint.setText("")
+                box.say(message_of(e))
+
+        box.say("")
+        run(box, lambda: client.post("/me/verify"), lambda _: accepted(), told)
+
+    def accepted(_=None) -> None:
+        box.accept()
+        done()
+
+    def send() -> None:
+        if code.text().strip():
+            box.attempt(lambda: client.post("/me/verify", code=code.text()), accepted, go)
+
+    again, go = button("Send a new code", where, "link"), button("Continue", send, "primary")
+    again.hide()
+    code.returnPressed.connect(go.click)
+    box.fill(label("Changes to your account need your two-factor code.", wrap=True), field("Two-factor code", code), hint, row(again, "stretch"),
+             box.error, row("stretch", button("Cancel", box.reject), go))  # fmt: skip
+    box.open()
+    code.setFocus()
+    where()
 
 
 class TabbedDialog(Dialog):

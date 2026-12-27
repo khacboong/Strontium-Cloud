@@ -35,6 +35,7 @@ class ApiError(Exception):
         super().__init__(message)
         self.status, self.message, self.code = status, message, code
         self.by = by  # with "need_code": whether it comes from an "app" or by "email"
+        self.client: CloudClient | None = None  # which got this answer, for "verify"
 
 
 class Offline(ApiError):
@@ -167,7 +168,9 @@ class CloudClient:
                 response.read()
                 try:
                     body = response.json()
-                    raise ApiError(response.status_code, str(body["message"]), str(body.get("code", "error")), str(body.get("by", "")))
+                    error = ApiError(response.status_code, str(body["message"]), str(body.get("code", "error")), str(body.get("by", "")))
+                    error.client = self
+                    raise error
                 except (ValueError, KeyError, TypeError) as e:
                     raise ApiError(response.status_code, f"The server answered with error {response.status_code}.") from e
             return response

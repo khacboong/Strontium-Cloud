@@ -91,8 +91,7 @@ class MailCodes:
         self.lock = threading.Lock()
         self.sent: dict[str, list[Sent]] = {}  # by person
         self.wrong: dict[str, int] = {}
-        self.pending: dict[str, str] = {}  # the address someone is turning this on for
-        self.each = security.Throttle(limit=5, window=3600)
+        self.each = security.Throttle(limit=10, window=3600)
         self.all = security.Throttle(limit=100, window=3600)
 
     @property
@@ -104,8 +103,9 @@ class MailCodes:
         row = self.db.one("SELECT email FROM mail_codes WHERE user_id=?", user_id)
         return row["email"] if row else None
 
-    def new(self, user_id: str, to: str) -> str:
-        """Email a code. Returns what to tell the person."""
+    def new(self, user_id: str, to: str, setup: bool = False) -> str:
+        """Email a code. Returns what to tell the person. A setup code only proves that the address is theirs."""
+        person, user_id = user_id, f"{user_id} setup" if setup else user_id
         account, name = self.account, self.db.get_setting("name", "Strontium Cloud")
         if account is None:
             raise CloudError(409, "This cloud can't send email right now. Tell its owner.", "mail")
@@ -113,9 +113,9 @@ class MailCodes:
             latest = max((s.until for s in self.sent.get(user_id, ())), default=0) - MINUTES * 60
             if latest > now() - PAUSE:
                 return f"A code was just sent to {hidden(to)}. If it doesn't arrive, wait half a minute and ask for a new one."
-            if self.each.blocked(user_id) or self.all.blocked("all"):
+            if self.each.blocked(person) or self.all.blocked("all"):
                 raise CloudError(429, "Too many codes were sent. Use the last one, or wait an hour.", "throttled")
-            self.each.fail(user_id)
+            self.each.fail(person)
             self.all.fail("all")
             code = f"{secrets.randbelow(10**6):06}"
             entry = Sent(security.digest(f"{user_id} {code}"), now() + MINUTES * 60)
@@ -124,7 +124,7 @@ class MailCodes:
             self.sent[user_id] = [*self._valid(user_id), entry]  # an email can be slow, so older codes still work
         text = (
             f"Your code for {name} is:\n\n{code}\n\nIt works once, for {MINUTES} minutes. Don't give it to anyone.\n\n"
-            "If you didn't ask for it, someone else may know your password. Sign in and change it."
+            "If you didn't ask for it, someone else may know your password or use one of your devices. Change your password."
         )
         try:
             send(account, to, name, f"Your code for {name}", text)
@@ -137,7 +137,8 @@ class MailCodes:
     def _valid(self, user_id: str) -> list[Sent]:
         return [s for s in self.sent.get(user_id, ()) if s.until > now()]
 
-    def check(self, user_id: str, code: str) -> bool:
+    def check(self, user_id: str, code: str, setup: bool = False) -> bool:
+        user_id = f"{user_id} setup" if setup else user_id
         wanted = security.digest(f"{user_id} {''.join(code.split())}")
         with self.lock:
             if any(secrets.compare_digest(s.code_hash, wanted) for s in self._valid(user_id)):
@@ -152,10 +153,11 @@ class MailCodes:
         self.sent.pop(user_id, None)
         self.wrong.pop(user_id, None)
 
-    def drop(self, user_id: str) -> None:
+    def drop(self, user_id: str, setup: bool = False) -> None:
         with self.lock:
-            self._forget(user_id)
-            self.pending.pop(user_id, None)
+            self._forget(f"{user_id} setup")
+            if not setup:
+                self._forget(user_id)
 
 
 def hidden(address: str) -> str:
