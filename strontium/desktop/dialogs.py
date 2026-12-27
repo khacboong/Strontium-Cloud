@@ -504,12 +504,18 @@ class FunnelPane(Pane):
 
 def move_dialog(parent: QWidget, client: CloudClient, nodes: list[dict], drives: list[dict], done: Callable[[str, str], None]) -> None:
     title = f"Move “{nodes[0]['name']}”" if len(nodes) == 1 else f"Move {len(nodes)} items"
+    folder_dialog(parent, client, title, "Move here", drives, done, {n["id"] for n in nodes})
+
+
+def folder_dialog(
+    parent: QWidget, client: CloudClient, title: str, action: str, drives: list[dict], done: Callable[[str, str], None], hidden: set[str] = frozenset()
+) -> None:
+    """Pick a folder in the cloud. done gets its id and name."""
     box = Dialog(parent, title, 420, 460)
     tree = QTreeWidget()
     tree.setObjectName("side")
     tree.setHeaderHidden(True)
-    moving = {n["id"] for n in nodes}
-    ok = button("Move here", look="primary")
+    ok = button(action, look="primary")
     ok.setEnabled(False)
 
     def add(above, node_id: str, name: str, icon: str) -> None:
@@ -524,7 +530,7 @@ def move_dialog(parent: QWidget, client: CloudClient, nodes: list[dict], drives:
 
         def show(children: list[dict]) -> None:
             for c in children:
-                if c["kind"] == "folder" and c["id"] not in moving and can(c, "editor"):
+                if c["kind"] == "folder" and c["id"] not in hidden and can(c, "editor"):
                     add(item, c["id"], c["name"], "folder")
             if not item.childCount():
                 item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicator)

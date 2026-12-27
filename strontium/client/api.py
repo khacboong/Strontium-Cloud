@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import os
 import shutil
@@ -201,10 +203,12 @@ class CloudClient:
         self, path: Path, *, parent_id: str | None = None, node_id: str | None = None, name: str = "",
         on_conflict: str = "version", if_version: int | None = None, unpack: bool = False,
         progress: Progress | None = None, cancel: threading.Event | None = None,
+        place: Callable[[], str] | None = None, unpacking: Progress | None = None,
     ) -> dict:  # fmt: skip
         """Send a file in pieces and have the server compare its SHA-256 with ours.
 
         Interrupted pieces continue where they stopped. A damaged file is sent again.
+        place() is asked once everything has arrived, for the folder where it goes.
         """
         for attempt in range(3):
             stat = path.stat()
@@ -223,15 +227,14 @@ class CloudClient:
                     offset += len(piece)
                     if progress:
                         progress(offset, stat.st_size)
+            body = {"sha256": digest.hexdigest(), **({"parent_id": place()} if place else {})}
             try:
-                result = self.send(
-                    "POST", f"/api/uploads/{up['id']}/finish", json={"sha256": digest.hexdigest()}, timeout=600
-                ).json()
+                result = self.send("POST", f"/api/uploads/{up['id']}/finish", json=body, timeout=600).json()
             except ApiError as e:
                 if e.code == "checksum" and attempt < 2:
                     continue
                 raise
-            return self._wait_job(result["job"], cancel) if "job" in result else result
+            return self._wait_job(result["job"], cancel, unpacking) if "job" in result else result
         raise AssertionError("unreachable")
 
     def _send_piece(self, upload_id: str, piece: bytes, offset: int, cancel: threading.Event | None) -> None:
@@ -254,7 +257,7 @@ class CloudClient:
                 if not 0 <= sent <= len(piece):
                     raise ApiError(0, "The upload got out of step. Try again.", "wrong_offset") from e
 
-    def _wait_job(self, job_id: str, cancel: threading.Event | None) -> dict:
+    def _wait_job(self, job_id: str, cancel: threading.Event | None, unpacking: Progress | None) -> dict:
         delay, failures = 0.1, 0
         while True:
             if cancel and cancel.is_set():
@@ -271,13 +274,18 @@ class CloudClient:
                 return job["node"]
             if job["state"] == "error":
                 raise ApiError(400, job["message"], job["code"])
+            if unpacking and job.get("total"):
+                unpacking(job["done"], job["total"])
             time.sleep(delay)
-            delay = min(delay * 1.5, 3)
+            delay = min(delay * 1.5, 1)
 
     def upload_folder(
-        self, folder: Path, parent_id: str, *, progress: Progress | None = None, cancel: threading.Event | None = None
-    ) -> dict:
-        """Zip a folder, send the one ZIP, and let the server unpack it again."""
+        self, folder: Path, parent_id: str, *, progress: Progress | None = None, cancel: threading.Event | None = None,
+        place: Callable[[], str] | None = None, say: Callable[[str], None] | None = None,
+    ) -> dict:  # fmt: skip
+        """Zip a folder, send the one ZIP, and let the server unpack it again. say() gets the step it is at."""
+        say = say or (lambda step: None)
+        say("Packing")
         files, folders, total = [], [], 0
         for root, dirs, names in os.walk(folder):
             here = Path(root)
@@ -289,28 +297,48 @@ class CloudClient:
                 if path.is_file() and not path.is_symlink():
                     files.append(path)
                     total += path.stat().st_size
+
+        def report(part: float) -> None:
+            if progress:
+                progress(int(total * part), max(total, 1))
+
+        # Compressing helps on a slow connection. To this computer it would take longer than sending.
+        near = self.base == self.home_url and urlsplit(self.base).hostname in ("localhost", "127.0.0.1", "::1")
         with tempfile.TemporaryDirectory(prefix="strontium-") as tmp:
             if shutil.disk_usage(tmp).free < total + 100_000_000:
                 raise ApiError(0, "There isn't enough free disk space on this computer to pack that folder.", "disk_full")
             archive = Path(tmp) / "folder.zip"
             done = 0
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as z:
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED if near else zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as z:
                 for path in folders:
                     z.write(path, self._inner(path, folder) + "/")
                 for path in files:
                     if cancel and cancel.is_set():
                         raise Cancelled
-                    ext = path.suffix[1:].lower()
-                    z.write(path, self._inner(path, folder), zipfile.ZIP_STORED if ext in COMPRESSED else None)
-                    done += path.stat().st_size
-                    if progress:  # packing is shown as the first fifth
-                        progress(int(done * 0.2), max(total, 1))
+                    info = zipfile.ZipInfo.from_file(path, self._inner(path, folder), strict_timestamps=False)
+                    info.compress_type = zipfile.ZIP_STORED if near or path.suffix[1:].lower() in COMPRESSED else zipfile.ZIP_DEFLATED
+                    try:
+                        source = path.open("rb")
+                    except OSError as e:
+                        raise ApiError(0, f"“{path.relative_to(folder.parent)}” can't be read: {e.strerror}.", "unreadable") from e
+                    with source, z.open(info, "w", force_zip64=info.file_size > 1 << 30) as out:
+                        while piece := source.read(1 << 20):
+                            out.write(piece)
+                            done += len(piece)
+                            report(0.2 * min(1, done / max(total, 1)))
 
             def sent(n: int, size: int) -> None:
-                if progress:
-                    progress(int(total * (0.2 + 0.75 * n / max(size, 1))), max(total, 1))
+                say("Uploading" if n < size else "Checking on the server")
+                report(0.2 + 0.6 * n / max(size, 1))
 
-            return self.upload(archive, parent_id=parent_id, name=safe_name(folder.name), unpack=True, progress=sent, cancel=cancel)
+            def unpacked(n: int, count: int) -> None:
+                say(f"Unpacking on the server, {n:,} of {count:,}")
+                report(0.8 + 0.19 * n / count)
+
+            return self.upload(
+                archive, parent_id=parent_id, name=safe_name(folder.name), unpack=True, progress=sent, cancel=cancel,
+                place=place, unpacking=unpacked,
+            )  # fmt: skip
 
     @staticmethod
     def _inner(path: Path, folder: Path) -> str:
@@ -320,54 +348,113 @@ class CloudClient:
         self, path: str, target: Path, *, sha256: str | None = None, progress: Progress | None = None,
         cancel: threading.Event | None = None, **params,
     ) -> None:  # fmt: skip
-        """Save to a temporary file, check it, then move it into place.
+        """Save to a temporary file next to the target, check it, then move it into place."""
+        part = target.with_name(f".strontium-{os.getpid()}-{threading.get_ident()}.part")
+        try:
+            self.fetch(path, lambda total: part, sha256=sha256, progress=progress, cancel=cancel, **params)
+            os.replace(part, target)
+        finally:
+            part.unlink(missing_ok=True)
+
+    def fetch(
+        self, path: str, choose: Callable[[int], Path], *, sha256: str | None = None, progress: Progress | None = None,
+        cancel: threading.Event | None = None, **params,
+    ) -> tuple[Path, str]:  # fmt: skip
+        """Download and check. choose(size) says where to write. Returns that file and its SHA-256.
 
         A download that breaks off continues where it stopped. Files are compared with the server's
-        SHA-256, and ZIPs with the checksums inside them.
+        SHA-256, and ZIPs with the checksums inside them. If anything fails, no file is left.
         """
-        part = target.with_name(f".strontium-{os.getpid()}-{threading.get_ident()}.part")
         digest, done, total, etag, tries = hashlib.sha256(), 0, 0, "", 0
+        f = part = None
         try:
-            with part.open("wb") as f:
-                while True:
+            while True:
+                try:
+                    headers = {"Accept-Encoding": "identity", **({"Range": f"bytes={done}-", "If-Range": etag} if done else {})}
+                    response = self.send("GET", "/api" + path, params=params, headers=headers, stream=True)
                     try:
-                        headers = {"Accept-Encoding": "identity", **({"Range": f"bytes={done}-", "If-Range": etag} if done else {})}
-                        response = self.send("GET", "/api" + path, params=params, headers=headers, stream=True)
-                        try:
-                            if done and response.status_code != 206:
-                                raise ApiError(0, "The file changed while it was downloading. Try again.", "changed")
-                            if not done:
-                                total, etag = int(response.headers.get("content-length", 0)), response.headers.get("etag", "")
-                                etag = "" if etag.startswith("W/") else etag
-                                expected = sha256 or response.headers.get("x-content-sha256")
-                                zipped = response.headers.get("content-type") == "application/zip" and not expected
-                            for chunk in response.iter_raw(1 << 18):
-                                if cancel and cancel.is_set():
-                                    raise Cancelled
-                                f.write(chunk)
-                                digest.update(chunk)
-                                done += len(chunk)
-                                tries = 0
-                                if progress:
-                                    progress(done, total)
-                        finally:
-                            response.close()
-                        if done < total:
-                            raise Offline("The download was interrupted.")
-                        break
-                    except (httpx.HTTPError, Offline) as e:
-                        tries += 1
-                        if tries > 6 or not etag:
-                            raise e if isinstance(e, Offline) else Offline("The download was interrupted.") from e
-                        if (cancel or threading.Event()).wait(min(2**tries / 2, 15)):
-                            raise Cancelled from e
+                        if done and response.status_code != 206:
+                            raise ApiError(0, "The file changed while it was downloading. Try again.", "changed")
+                        if not done:
+                            total, etag = int(response.headers.get("content-length", 0)), response.headers.get("etag", "")
+                            etag = "" if etag.startswith("W/") else etag
+                            expected = sha256 or response.headers.get("x-content-sha256")
+                            zipped = response.headers.get("content-type") == "application/zip" and not expected
+                            if f is None:
+                                part = choose(total)
+                                f = part.open("wb")
+                        for chunk in response.iter_raw(1 << 18):
+                            if cancel and cancel.is_set():
+                                raise Cancelled
+                            f.write(chunk)
+                            digest.update(chunk)
+                            done += len(chunk)
+                            tries = 0
+                            if progress:
+                                progress(done, total)
+                    finally:
+                        response.close()
+                    if done < total:
+                        raise Offline("The download was interrupted.")
+                    break
+                except (httpx.HTTPError, Offline) as e:
+                    tries += 1
+                    if tries > 6 or not etag:
+                        raise e if isinstance(e, Offline) else Offline("The download was interrupted.") from e
+                    if (cancel or threading.Event()).wait(min(2**tries / 2, 15)):
+                        raise Cancelled from e
+            f.close()
             if expected and digest.hexdigest() != expected:
                 raise ApiError(0, "The download was damaged. Try again.", "checksum")
             if zipped and not intact(part):
                 raise ApiError(0, "The download was damaged. Try again.", "checksum")
+            return part, digest.hexdigest()
+        except BaseException:
+            if f:
+                f.close()
+                part.unlink(missing_ok=True)
+            raise
+
+
+def put_in_place(part: Path, target: Path, sha256: str, progress: Progress | None = None, cancel: threading.Event | None = None) -> None:
+    """Move a finished download to where it belongs, which may be on another disk.
+
+    There it is copied next to the target first, and checked. So the target is never half a file, and
+    when the disk is full or gone, the finished download is still in its old place for another try.
+    """
+    try:
+        if part.stat().st_dev == target.parent.stat().st_dev:
             os.replace(part, target)
+            return
+        size, done = part.stat().st_size, 0
+        if shutil.disk_usage(target.parent).free < size:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        copy = target.with_name(f".strontium-{os.getpid()}-{threading.get_ident()}.part")
+        try:
+            with part.open("rb") as source, copy.open("wb") as out:
+                while piece := source.read(1 << 20):
+                    if cancel and cancel.is_set():
+                        raise Cancelled
+                    out.write(piece)
+                    done += len(piece)
+                    if progress:
+                        progress(done, size)
+                out.flush()
+                os.fsync(out.fileno())
+            if file_sha256(copy) != sha256:
+                raise ApiError(0, "The copy on that disk was damaged. Choose another folder, or try again.", "checksum")
+            os.replace(copy, target)
         finally:
-            part.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                copy.unlink(missing_ok=True)
+    except OSError as e:
+        why = {
+            errno.ENOSPC: "That disk is full.", errno.ENOENT: "That folder isn't there any more. Its disk may be unplugged.",
+            errno.EACCES: "This app may not write in that folder.", errno.EPERM: "This app may not write in that folder.",
+            errno.EROFS: "Nothing can be saved on that disk.",
+        }.get(e.errno, f"It couldn't be saved there ({e.strerror or e}).")  # fmt: skip
+        raise ApiError(0, f"{why} The download is finished and kept. Choose another folder, or try again.", "not_saved") from e
+    part.unlink(missing_ok=True)
 
 
 def intact(archive: Path) -> bool:

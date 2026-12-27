@@ -1,5 +1,5 @@
 // Uploads and downloads, with progress, pause and stop. The panel sits in the corner of the page.
-import { download } from "./api.js";
+import { download, get } from "./api.js";
 import { button, el, icon, iconButton, size, toast } from "./ui.js";
 
 const AT_ONCE = 3;
@@ -14,6 +14,11 @@ const duration = (s) => (s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floo
 
 /** Called when nothing is left to do, because the list of files may have changed. */
 export const whenIdle = (action) => { idle = action; };
+let pickFolder = () => {};
+/** What lets the person pick a folder in the cloud. It calls done(id). */
+export const whenChanging = (pick) => { pickFolder = pick; };
+const places = new Map(); // cloud folders in words, by id
+const canSaveAs = Boolean(window.showSaveFilePicker); // Chrome and Edge, on this computer or over HTTPS
 
 function speedOf(t) {
   const [first, last] = [t.samples[0], t.samples.at(-1)];
@@ -47,9 +52,26 @@ function stop(t) {
   closeSoon();
 }
 
+/** Puts the path of a cloud folder in words. */
+async function findPlace(t) {
+  const id = t.target;
+  if (!places.has(id)) places.set(id, get(`/nodes/${id}`).then((n) => n.path.map((p) => p.name).join(" / "), () => ""));
+  const path = await places.get(id);
+  if (t.target === id) { t.where = path; draw(); }
+}
+const movable = (t) => t.state !== "done" && !(isBusy(t) && t.settled) && (t.up || (canSaveAs && !(isBusy(t) && t.direct)));
+async function change(t) {
+  const use = (action) => { if (list.includes(t) && movable(t)) action(); else toast("It was already finished, so it stayed in the first folder."); };
+  if (t.up) { pickFolder((id) => use(() => { t.target = id; findPlace(t); })); return; }
+  let handle;
+  try { handle = await window.showSaveFilePicker({ suggestedName: t.name }); } catch { return; } // closed without a choice
+  use(() => { t.handle = handle; t.where = `The folder you chose, as ${handle.name}`; draw(); });
+}
+
 function build(t) {
-  const facts = {}, table = el("dl", {});
+  const facts = {}, table = el("dl", {}), where = el("span", { class: "grow" }), changer = el("button", { class: "link-btn", type: "button", title: "Choose another folder. What is already transferred isn't lost.", onclick: () => change(t) }, "Change");
   for (const name of ["Status", t.up ? "Uploaded" : "Downloaded", "Speed", "Time left", "Running for"]) table.append(el("dt", {}, name), facts[name] = el("dd", {}));
+  table.append(el("dt", {}, t.up ? "Goes to" : "Saves to"), el("dd", { class: "row tight" }, where, changer));
   const fill = el("i"), percent = el("b", { class: "num" }), line = el("div", { class: "small muted" }), quick = el("span", { class: "quick" }), actions = el("div", { class: "row wrap" });
   const fold = el("button", { type: "button", class: "name", "aria-expanded": "false", onclick: () => { t.open = !t.open; draw(); } }, icon(t.up ? "upload" : "download"), el("span", { class: "cut grow" }, t.name), percent, icon("down", "fold"));
   const details = el("div", { class: "more" }, table, actions);
@@ -60,13 +82,15 @@ function build(t) {
     const amount = t.total ? `${size(t.done)} of ${size(t.total)}` : size(t.done), share = `${Math.floor(part * 100)}%`;
     fill.style.width = `${part * 100}%`;
     percent.textContent = t.total || t.state === "done" ? share : "";
-    line.textContent = busy && !t.paused && t.done ? [amount, speed && `${size(speed)}/s`].filter(Boolean).join(", ") : status;
+    line.textContent = busy && !t.paused && t.done ? [amount, t.step && !t.step.startsWith("Uploading") ? t.step : speed && `${size(speed)}/s`].filter(Boolean).join(", ") : status;
     line.classList.toggle("error", t.state === "error");
     line.hidden = t.open;
     details.hidden = !t.open;
     fold.setAttribute("aria-expanded", String(t.open));
     const values = [status, t.total ? `${amount} (${share})` : amount, speed ? `${size(speed)}/s` : "–", speed && t.total > t.done ? duration((t.total - t.done) / speed) : "–", duration((t.active + (t.since ? performance.now() - t.since : 0)) / 1000)];
     Object.values(facts).forEach((dd, i) => { if (dd.textContent !== values[i]) dd.textContent = values[i]; });
+    if (where.textContent !== t.where) where.textContent = t.where;
+    changer.hidden = !movable(t);
     const look = `${busy} ${t.paused} ${t.state} ${t.open}`;
     if (look === shown) return; // buttons stay in place while someone is about to press them
     shown = look;
@@ -77,7 +101,7 @@ function build(t) {
   rows.append(t.row);
 }
 
-const close = () => { list.length = 0; rows.replaceChildren(); draw(); };
+const close = () => { list.length = 0; places.clear(); rows.replaceChildren(); draw(); };
 /** When everything is finished, the panel goes away by itself. It stays after an error, and while the mouse is on it. */
 function closeSoon() {
   clearTimeout(closing);
@@ -101,7 +125,7 @@ function draw() {
 }
 function reset(t) {
   clearTimeout(closing);
-  Object.assign(t, { state: "waiting", done: 0, step: "", message: "", paused: false, resumed: null, go: null, link: null, stop: new AbortController(), samples: [], active: 0, since: 0 });
+  Object.assign(t, { settled: false, direct: false, state: "waiting", done: 0, step: "", message: "", paused: false, resumed: null, go: null, link: null, stop: new AbortController(), samples: [], active: 0, since: 0 });
 }
 function add(t) {
   reset(t);
@@ -150,8 +174,14 @@ async function moved(t, done, step = "") {
 }
 addEventListener("beforeunload", (e) => { if (active) e.preventDefault(); });
 
-/** work(progress, signal) reports the finished part between 0 and 1. */
-export const addUpload = (name, total, work) => add({ name, up: true, total, open: false, work: (t) => work((part, step) => moved(t, part * t.total, step), t.stop.signal) });
+/** work(t, progress, signal) reports the finished part between 0 and 1. t.target is the folder where it goes.
+ * t.settle() returns it when only the last step is left. From then on it stays as it is. */
+export function addUpload(name, total, target, work) {
+  const t = { name, up: true, total, target, where: "", open: false, work: (t) => work(t, (part, step) => moved(t, part * t.total, step), t.stop.signal) };
+  t.settle = () => { t.settled = true; t.draw(); return t.target; };
+  add(t);
+  findPlace(t);
+}
 
 function inBrowser(href) {
   const a = el("a", { href, download: "" });
@@ -159,16 +189,25 @@ function inBrowser(href) {
   a.click();
   a.remove();
 }
-function memory(name) {
+function memory(t) {
   const parts = [];
   let recent = [], waiting = 0;
   const pack = () => { parts.push(new Blob(recent)); recent = []; waiting = 0; };
   return {
     write(piece) { recent.push(piece); waiting += piece.length; if (waiting > 16e6) pack(); }, // browsers can move a Blob to the disk
-    close() {
+    async close() {
       pack();
+      t.settled = true;
+      if (t.handle) { // the browser writes to a hidden file first, and moves it into place at the end
+        try {
+          const out = await t.handle.createWritable();
+          await out.write(new Blob(parts));
+          await out.close();
+        } catch (e) { throw new Error(`It couldn't be saved there: ${e.message} Choose another folder and try again.`); }
+        return;
+      }
       const url = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
-      const a = el("a", { href: url, download: name });
+      const a = el("a", { href: url, download: t.name });
       document.body.append(a);
       a.click();
       a.remove();
@@ -182,13 +221,19 @@ export function addDownload(name, href) {
   for (const t of list) t.open = false;
   small = false;
   add({
-    name, up: false, total: 0, open: true,
+    name, up: false, total: 0, open: true, where: "Your browser's download folder",
     work: async (t) => {
       const begin = async (total) => {
         t.total = total;
-        if (total && total <= IN_MEMORY) return memory(name);
-        if (total && window.showSaveFilePicker) {
-          try { return await (await window.showSaveFilePicker({ suggestedName: name })).createWritable(); } catch (e) { if (e.name === "AbortError") throw e; }
+        if (total && total <= IN_MEMORY) return memory(t);
+        if (total && canSaveAs) {
+          try {
+            t.handle ||= await window.showSaveFilePicker({ suggestedName: name });
+            const out = await t.handle.createWritable();
+            t.direct = true; // it goes straight to the disk, so the place can't change any more
+            t.where = `The folder you chose, as ${t.handle.name}`;
+            return out;
+          } catch (e) { if (e.name === "AbortError") throw e; }
         }
         return null;
       };

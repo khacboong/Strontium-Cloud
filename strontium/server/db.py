@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS versions (
     PRIMARY KEY (node_id, number)
 );
 CREATE INDEX IF NOT EXISTS versions_sha ON versions(sha256);
+CREATE INDEX IF NOT EXISTS versions_size ON versions(node_id, size);
 CREATE TABLE IF NOT EXISTS uploads (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -238,6 +239,11 @@ CREATE TABLE IF NOT EXISTS activity (
 CREATE INDEX IF NOT EXISTS activity_node ON activity(node_id, at);
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(node_id UNINDEXED, body);
 """
+# Which row of search_index belongs to a file. The index itself can only be read from start to end to find that.
+SEARCH_ROWS = """
+CREATE TABLE search_rows (node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, row INTEGER NOT NULL) WITHOUT ROWID;
+INSERT OR IGNORE INTO search_rows SELECT s.node_id, s.rowid FROM search_index s JOIN nodes n ON n.id=s.node_id;
+"""
 
 
 def new_id() -> str:
@@ -253,6 +259,8 @@ class Database:
         self.closed = threading.Event()
         fresh = not path.exists()
         self.conn.executescript(SCHEMA)
+        if self.one("SELECT 1 FROM sqlite_master WHERE name='search_rows'") is None:
+            self.conn.executescript(f"BEGIN IMMEDIATE; {SEARCH_ROWS} COMMIT;")
         if fresh and os.name == "posix":
             path.chmod(0o600)
 

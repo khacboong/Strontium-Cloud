@@ -310,6 +310,8 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.transfers = Transfers(self.root, self.client)
         self.transfers.finished.connect(self.refresh)
+        self.transfers.toast = self.toast
+        self.transfers.pick_folder = lambda done: dialogs.folder_dialog(self, self.client, "Upload to another folder", "Use this folder", self.drives, lambda i, _: done(i))
         self.transfers.moved.connect(self._place_dock)
         self.toast_box: QFrame | None = None
 
@@ -818,7 +820,7 @@ class Window(QMainWindow):
         path = self._save_as(f"{stem} (version {version['number']}).{ext}" if dot else f"{node['name']} (version {version['number']})")
         if path:
             url = f"/nodes/{node['id']}/content"
-            self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False, path)
+            self.transfers.fetch(url, path, version=version["number"])
 
     def _save_as(self, name: str) -> Path | None:
         folder = Path.home() / "Downloads"

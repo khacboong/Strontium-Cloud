@@ -14,7 +14,7 @@ import time
 import unicodedata
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from strontium.common import TEXT_EXT, file_sha256, is_text_name
@@ -29,6 +29,7 @@ INDEX_LIMIT = 1_000_000
 FREE_SPACE_RESERVE = 200 * 1024 * 1024
 MAX_ZIP_ENTRIES = 200_000
 MAX_DEPTH = 100
+COUNT_EVERY = 500  # files of a folder that are unpacked between two looks at the storage limit
 
 for _ext, _type in {
     ".md": "text/markdown", ".heic": "image/heic", ".heif": "image/heif", ".webp": "image/webp",
@@ -267,6 +268,9 @@ class Files:
         quota = self.db.one("SELECT quota FROM drives WHERE id=?", drive_id)["quota"]
         if quota is not None and self.drive_used(drive_id) + extra > quota:
             raise CloudError(413, "There isn't enough storage left. Empty the trash, delete old files, or ask the owner of this cloud for more.", "quota")
+        self.check_disk(extra)
+
+    def check_disk(self, extra: int) -> None:
         if shutil.disk_usage(self.blobs).free < extra + FREE_SPACE_RESERVE:
             raise CloudError(507, "The disk of the home cloud is full.", "disk_full")
 
@@ -274,12 +278,16 @@ class Files:
         self, user_id: str | None, source: Path, *, parent_id: str | None = None, node_id: str | None = None,
         name: str = "", modified: float | None = None, on_conflict: str = "version",
         if_version: int | None = None, note: str = "", merge_note: bool = False, sha: str | None = None,
+        count_quota: bool = True,
     ) -> str:  # fmt: skip
         """Store a finished file as a new file, or as a new version of an existing one.
 
         The source file is consumed. The caller has already checked access. With
         merge_note, a recent version with the same note is replaced instead of
         adding another, so live editing doesn't create hundreds of versions.
+
+        Counting what a drive holds reads every file of it. So for a folder, unpack()
+        counts once for many files, and turns it off here.
         """
         sha, size = sha or file_sha256(source), source.stat().st_size
 
@@ -305,7 +313,7 @@ class Files:
                     c.execute("UPDATE nodes SET modified_at=? WHERE id=?", (modified, node_id))
                 source.unlink(missing_ok=True)
                 return node_id
-            self.check_quota(node["drive_id"], size)
+            self.check_quota(node["drive_id"], size) if count_quota else self.check_disk(size)
 
             # Inside the transaction, so cleanup can't remove a blob we are about to reuse.
             target = self.blob(sha)
@@ -500,7 +508,7 @@ class Files:
             shas = []
             for item in self._all_below(node_id):
                 shas += [r["sha256"] for r in self.db.all("SELECT sha256 FROM versions WHERE node_id=?", item)]
-                c.execute("DELETE FROM search_index WHERE node_id=?", (item,))
+                self._forget_text(item)
             c.execute("DELETE FROM nodes WHERE id=?", (node_id,))
             self._touch(node["drive_id"])
             self._drop_blobs(shas)
@@ -569,8 +577,12 @@ class Files:
             raise CloudError(404, "That upload has expired. Start it again.", "no_upload")
         return row, path
 
-    def finish_upload(self, user_id: str, upload_id: str, sha256: str) -> str:
-        """Check that what arrived is identical to the original, then store it."""
+    def finish_upload(self, user_id: str, upload_id: str, sha256: str, parent_id: str | None = None,
+                      progress: Callable[[int, int], None] | None = None) -> str:  # fmt: skip
+        """Check that what arrived is identical to the original, then store it.
+
+        Until now it only waited in the incoming folder, so it can still go to another folder: parent_id.
+        """
         with self._finish_lock:
             if upload_id in self._finishing:
                 raise CloudError(409, "That upload is already being finished.", "busy")
@@ -579,17 +591,21 @@ class Files:
             row, path = self.upload(user_id, upload_id)
             if path.stat().st_size != row["size"]:
                 raise CloudError(409, "The upload isn't complete yet.", "incomplete")
+            if parent_id and row["node_id"]:
+                raise CloudError(400, "A new version of a file can't go to another folder.", "bad_upload")
+            parent_id = parent_id or row["parent_id"]
             # Access may have been removed while the file was uploading.
-            self.need(user_id, row["node_id"] or row["parent_id"], "editor")
+            if self.need(user_id, row["node_id"] or parent_id, "editor")["kind"] != ("file" if row["node_id"] else "folder"):
+                raise CloudError(400, "That isn't a folder.", "not_folder")
             if file_sha256(path) != sha256.lower():
                 path.unlink(missing_ok=True)
                 raise CloudError(422, "The file was damaged on the way. Upload it again.", "checksum")
             if row["unpack"]:
-                node_id = self.unpack(user_id, path, row["parent_id"], row["name"])
+                node_id = self.unpack(user_id, path, parent_id, row["name"], progress)
                 path.unlink(missing_ok=True)
             else:
                 node_id = self.add_content(
-                    user_id, path, parent_id=row["parent_id"], node_id=row["node_id"], name=row["name"], sha=sha256.lower(),
+                    user_id, path, parent_id=parent_id, node_id=row["node_id"], name=row["name"], sha=sha256.lower(),
                     modified=row["modified_at"], on_conflict=row["on_conflict"], if_version=row["if_version"],
                 )  # fmt: skip
             with self.db.tx() as c:
@@ -599,7 +615,9 @@ class Files:
             with self._finish_lock:
                 self._finishing.discard(upload_id)
 
-    def unpack(self, user_id: str, archive: Path, parent_id: str, name: str) -> str:
+    def unpack(
+        self, user_id: str, archive: Path, parent_id: str, name: str, progress: Callable[[int, int], None] | None = None
+    ) -> str:
         """Turn an uploaded ZIP back into a folder. Merges into a folder of the same name.
 
         Nothing is ever extracted to a path taken from the archive: contents go to a
@@ -612,7 +630,8 @@ class Files:
                 if len(entries) > MAX_ZIP_ENTRIES:
                     raise CloudError(400, "That folder has too many files for one upload.", "too_many")
                 # Read the declared sizes first, which stops ZIP bombs. zipfile never reads past them.
-                self.check_quota(drive_id, sum(e.file_size for e in entries))
+                left = sum(e.file_size for e in entries)
+                self.check_quota(drive_id, left)
                 plan = []
                 for entry in entries:
                     if entry.flag_bits & 1:
@@ -629,20 +648,31 @@ class Files:
                         folders[parts] = self.make_folder(user_id, folder(parts[:-1]), parts[-1], exist_ok=True)
                     return folders[parts]
 
-                for entry, parts in plan:
+                for number, (entry, parts) in enumerate(plan):
+                    if number % COUNT_EVERY == COUNT_EVERY - 1:
+                        self.check_quota(drive_id, left)  # other uploads may have filled the drive in the meantime
+                    if progress:
+                        progress(number, len(plan))
                     if entry.is_dir():
                         folder(parts)
                         continue
                     tmp = self.incoming / f"{new_id()}.tmp"
                     try:
                         # Reading to the end also checks the CRC of each file.
+                        digest = hashlib.sha256()
                         with z.open(entry) as source, tmp.open("wb") as out:
-                            shutil.copyfileobj(source, out, 1 << 20)
+                            while piece := source.read(1 << 20):
+                                digest.update(piece)
+                                out.write(piece)
                         try:
                             modified = time.mktime((*entry.date_time, 0, 0, -1))
                         except (ValueError, OverflowError):
                             modified = None
-                        self.add_content(user_id, tmp, parent_id=folder(parts[:-1]), name=parts[-1], modified=modified)
+                        self.add_content(
+                            user_id, tmp, parent_id=folder(parts[:-1]), name=parts[-1], modified=modified,
+                            sha=digest.hexdigest(), count_quota=False,
+                        )  # fmt: skip
+                        left -= entry.file_size
                     finally:
                         tmp.unlink(missing_ok=True)
                 return top
@@ -654,9 +684,14 @@ class Files:
     def _index(self, node_id: str, name: str, sha: str) -> None:
         text = self.extract_text(name, self.blob(sha))
         c = self.db.conn
-        c.execute("DELETE FROM search_index WHERE node_id=?", (node_id,))
+        self._forget_text(node_id)
         if text:
-            c.execute("INSERT INTO search_index(node_id, body) VALUES (?,?)", (node_id, text))
+            row = c.execute("INSERT INTO search_index(node_id, body) VALUES (?,?)", (node_id, text)).lastrowid
+            c.execute("INSERT INTO search_rows VALUES (?,?)", (node_id, row))
+
+    def _forget_text(self, node_id: str) -> None:
+        self.db.conn.execute("DELETE FROM search_index WHERE rowid=(SELECT row FROM search_rows WHERE node_id=?)", (node_id,))
+        self.db.conn.execute("DELETE FROM search_rows WHERE node_id=?", (node_id,))
 
     def extract_text(self, name: str, path: Path) -> str:
         """The words in a text or Office file, for search."""
@@ -787,7 +822,8 @@ class ZipPlan:
                 with self.files.blob(sha).open("rb") as source, z.open(info, "w", force_zip64=self._large(size)) as out:
                     while chunk := source.read(1 << 18):
                         out.write(chunk)
-                        yield sink.take()
+                        if sink.size >= 1 << 18:  # thousands of tiny pieces would be slow to send
+                            yield sink.take()
         yield sink.take()
 
 
@@ -796,15 +832,18 @@ class _Sink(io.RawIOBase):
 
     def __init__(self):
         self.parts: list[bytes] = []
+        self.size = 0
 
     def writable(self) -> bool:
         return True
 
     def write(self, data) -> int:
         self.parts.append(bytes(data))
+        self.size += len(data)
         return len(data)
 
     def take(self) -> bytes:
         data = b"".join(self.parts)
         self.parts.clear()
+        self.size = 0
         return data

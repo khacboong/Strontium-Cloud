@@ -403,9 +403,13 @@ async def upload_chunk(upload_id: str, offset: int, request: Request) -> dict:
 
 @router.post("/uploads/{upload_id}/finish")
 def finish_upload(
-    upload_id: str, request: Request, sha256: str = Body(embed=True, pattern="^[0-9a-fA-F]{64}$"), me: User = Depends(current_user)
-) -> dict:
-    """Compares the SHA-256 of what arrived with the original's. Folders are unpacked in the background."""
+    upload_id: str, request: Request, sha256: str = Body(embed=True, pattern="^[0-9a-fA-F]{64}$"),
+    parent_id: str | None = Body(None, embed=True), me: User = Depends(current_user),
+) -> dict:  # fmt: skip
+    """Compares the SHA-256 of what arrived with the original's. Folders are unpacked in the background.
+
+    parent_id is where it goes when the person chose another folder during the upload.
+    """
     cloud = cloud_of(request)
     row, _ = cloud.files.upload(me.id, upload_id)
     if row["unpack"]:
@@ -416,9 +420,12 @@ def finish_upload(
                 del cloud.jobs[old]
             cloud.jobs[job_id] = job
 
+        def progress(done: int, total: int) -> None:
+            job.update(done=done, total=total)
+
         def work() -> None:
             try:
-                job["node"] = one(cloud, me, cloud.files.finish_upload(me.id, upload_id, sha256))
+                job["node"] = one(cloud, me, cloud.files.finish_upload(me.id, upload_id, sha256, parent_id, progress))
                 job["state"] = "done"
             except CloudError as e:
                 job.update(state="error", message=e.message, code=e.code)
@@ -428,7 +435,7 @@ def finish_upload(
 
         threading.Thread(target=work, daemon=True).start()
         return {"job": job_id}
-    node_id = cloud.files.finish_upload(me.id, upload_id, sha256)
+    node_id = cloud.files.finish_upload(me.id, upload_id, sha256, parent_id)
     cloud.live.file_changed(node_id)
     return one(cloud, me, node_id)
 

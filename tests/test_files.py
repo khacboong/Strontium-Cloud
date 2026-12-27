@@ -268,3 +268,45 @@ def test_closing_while_another_thread_reads(tmp_path):
         cloud.close()
         thread.join(10)
         assert not thread.is_alive()
+
+
+def test_an_upload_can_go_to_another_folder_at_the_end(owner, bob):
+    first, second = (owner("POST", "/folders", json={"parent_id": owner.root, "name": n})["id"] for n in ("First", "Second"))
+
+    def send(name, data, target, expect=200, **body):
+        up = owner("POST", "/uploads", json={"name": name, "size": len(data), "parent_id": first, **body})
+        owner("PUT", f"/uploads/{up['id']}?offset=0", content=data)
+        assert owner.names(first) == []  # it only shows up when it's complete
+        return owner("POST", f"/uploads/{up['id']}/finish", expect, json={"sha256": hashlib.sha256(data).hexdigest(), "parent_id": target})
+
+    file = send("a.txt", b"hello", second)
+    assert owner.names(second) == ["a.txt"] and owner.names(first) == []
+    send("b.txt", b"hello", bob.root, expect=404)
+    send("b.txt", b"hello", file["id"], expect=400)
+    job = send("Trip", make_zip({"x/y.txt": b"y"}), second, unpack=True)["job"]
+    wait_for = [owner("GET", f"/jobs/{job}")]
+    while wait_for[-1]["state"] == "working":
+        wait_for.append(owner("GET", f"/jobs/{job}"))
+    assert wait_for[-1]["state"] == "done" and sorted(owner.names(second)) == ["Trip", "a.txt"] and owner.names(first) == []
+
+
+def test_search_follows_changed_and_deleted_files(owner, cloud):
+    node = owner.upload("a.txt", b"walrus")
+    owner.upload("a.txt", b"penguin")
+    found = lambda word: [n["name"] for n in owner("GET", f"/search?q={word}")]  # noqa: E731
+    assert found("penguin") == ["a.txt"] and found("walrus") == []
+    cloud.files._purge(node["id"])
+    assert found("penguin") == [] and cloud.db.one("SELECT COUNT(*) AS n FROM search_rows")["n"] == 0
+
+
+def test_search_of_an_older_cloud_still_works(tmp_path):
+    from strontium.server.db import Database
+
+    db = Database(tmp_path / "cloud.db")
+    db.conn.executescript("""PRAGMA foreign_keys=OFF; DROP TABLE search_rows;
+        INSERT INTO nodes(id,drive_id,kind,name,name_key,created_at,modified_at) VALUES ('n','d','file','a','a',0,0);
+        INSERT INTO search_index(rowid, node_id, body) VALUES (7, 'n', 'walrus')""")
+    db.close()
+    db = Database(tmp_path / "cloud.db")
+    assert [tuple(r) for r in db.all("SELECT * FROM search_rows")] == [("n", 7)]
+    db.close()

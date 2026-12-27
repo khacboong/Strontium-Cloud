@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLabel,
     QLineEdit,
     QRadioButton,
+    QTreeWidget,
 )
 
 from strontium.client.api import CloudClient  # noqa: E402
@@ -434,7 +435,7 @@ def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
     time.sleep(0.4)
     assert t.done == done < t.total == 150_000_000 and window.transfers.busy
     wait(lambda: line.values["Downloaded"].full.endswith(f"of 150 MB ({done * 100 // t.total}%)"))
-    assert line.values["Saved in"].full == str(tmp_path) and not target.exists()
+    assert line.values["Saves to"].full == str(target) and not target.exists()
     shown(line, QAbstractButton, "Resume")[0].click()
     shown(line, QAbstractButton, "Stop")[0].click()
     wait(lambda: line.values["Status"].full == "Stopped")
@@ -449,6 +450,74 @@ def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
     end = time.monotonic() + 4
     wait(lambda: time.monotonic() > end)
     assert box.isVisible() and box.items, "an error stays until someone has seen it"
+
+
+def test_the_place_of_a_running_transfer_can_change(window, tmp_path, monkeypatch):
+    client, box, folder = window.client, window.transfers, window.folder
+    other = client.post("/folders", parent_id=folder["id"], name="Other")
+    source = tmp_path / "film.bin"
+    source.write_bytes(os.urandom(60_000_000))
+    album = tmp_path / "Album"
+    album.mkdir()
+    (album / "a.txt").write_text("a")
+
+    window.upload([source, album], folder["id"])
+    for t in box.items:
+        t.pause(True)
+    line = box.rows[0]
+    line.open_details(True)
+    wait(lambda: line.values["Goes to"].full.endswith(folder["name"]))
+    press(line, "Change")
+    pick = dialog()
+    tree = pick.findChild(QTreeWidget)
+    top = tree.topLevelItem(0)
+    top.setExpanded(True)
+    mine = wait(lambda: [top.child(i) for i in range(top.childCount()) if top.child(i).text(0) == folder["name"]])[0]
+    mine.setExpanded(True)
+    tree.setCurrentItem(wait(lambda: mine.childCount() and mine.child(0)))
+    press(pick, "Use this folder")
+    wait(lambda: line.values["Goes to"].full.endswith(f"{folder['name']} / Other"))
+    assert box.items[1].change_target(other["id"])
+    for t in box.items:
+        t.pause(False)
+    wait(lambda: not box.busy, 40)
+    assert [t.state for t in box.items] == ["done", "done"] and not box.items[0].change_target(folder["id"])
+    assert [n["name"] for n in client.get(f"/nodes/{folder['id']}/children")] == ["Other"]
+    found = {n["name"]: n for n in client.get(f"/nodes/{other['id']}/children")}
+    assert set(found) == {"Album", "film.bin"}
+
+    box._close()
+    (tmp_path / "New").mkdir()
+    target, moved = tmp_path / "back.bin", tmp_path / "New" / "again.bin"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(moved), ""))
+    box.download([found["film.bin"]], target)
+    line, t = box.rows[0], box.items[0]
+    wait(lambda: t.done)
+    press(line, "Pause")
+    assert len(list((tmp_path / "settings" / "unfinished").iterdir())) == 1
+    assert not list(tmp_path.glob("*back*")) and not list(tmp_path.glob(".strontium*"))
+    press(line, "Change")
+    assert line.values["Saves to"].full == str(moved)
+    press(line, "Resume")
+    wait(lambda: not box.busy, 30)
+    assert moved.read_bytes() == source.read_bytes() and not target.exists()
+    assert not list((tmp_path / "settings" / "unfinished").iterdir())
+
+
+def test_a_finished_download_is_kept_when_its_disk_is_gone(window, tmp_path, monkeypatch):
+    source = tmp_path / "a.bin"
+    source.write_bytes(os.urandom(300_000))
+    node = window.client.upload(source, parent_id=window.folder["id"])
+    box, waiting = window.transfers, tmp_path / "settings" / "unfinished"
+    box.download([node], tmp_path / "Unplugged" / "a.bin")
+    line = box.rows[0]
+    wait(lambda: "may be unplugged" in line.text.text() and line.text.isVisible())
+    assert len(list(waiting.iterdir())) == 1
+    monkeypatch.setattr(window.client, "fetch", None)  # the second try must not download again
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(tmp_path / "b.bin"), ""))
+    press(line, "Change")
+    wait(lambda: box.items[0].state == "done")
+    assert (tmp_path / "b.bin").read_bytes() == source.read_bytes() and not list(waiting.iterdir())
 
 
 def drag(view, start, end, keys=Qt.KeyboardModifier.NoModifier):
