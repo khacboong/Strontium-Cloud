@@ -35,6 +35,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Folder sync and photo backup in the desktop app
 - Light and dark mode, and a color of your choice
 - Apps for Mac, Windows and Linux that people install from Settings, and that update themselves from your server
+- An **Info** page in Settings with the version, the license and links to this project
 - One storage folder that you choose, and can move to another folder or disk later
 - Every upload is checked: the server compares the SHA-256 of what arrived with the original. Uploaded folders travel as one ZIP and are unpacked on the server. Downloads are checked too.
 

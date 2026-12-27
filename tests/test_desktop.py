@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QTreeWidget,
 )
 
+import strontium  # noqa: E402
 from strontium.client.api import CloudClient  # noqa: E402
 from strontium.desktop import app as desktop_app  # noqa: E402
 from strontium.desktop import host as desktop_host  # noqa: E402
@@ -647,6 +648,9 @@ def test_settings_pages_and_colors(window):
         wait(lambda pane=pane: pane.column.count() > 2 and pane.isVisible())
         assert not window.settings.error.isVisible(), name
     assert {"profile", "appearance", "storage", "address"} <= set(window.settings.panes)
+    window.open_settings("info")
+    wait(lambda: any(f"version {strontium.__version__}" in e.text() for e in shown(window.settings, QLabel)))
+    assert any("MIT license" in e.text() for e in shown(window.settings, QLabel))
     window.open_settings("profile")
     wait(lambda: any(e.accessibleName() == "Name" for e in shown(window.settings, QLineEdit)))
     fill(window.settings, name="Ada L")
