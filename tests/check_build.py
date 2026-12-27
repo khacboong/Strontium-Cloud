@@ -143,7 +143,8 @@ def check_updates(tmp: Path, client: Client, made: Path, folder: Path) -> None:
     client.opened("0.0.10")
     now, config = apps.read_build(client.app), client.config()
     assert [now[k] for k in ("url", "cert", "fixed")] == [ours[k] for k in ("url", "cert", "fixed")], now
-    assert config["token"] and config["version"] == "0.0.10"
+    assert config["token"]
+    wait(lambda: client.config()["version"] == "0.0.10")  # saved once the window is there, which can take a slow Mac some seconds
     wait(lambda: not client.workplace().exists())
     if sys.platform == "darwin":
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(client.app)], check=True)
