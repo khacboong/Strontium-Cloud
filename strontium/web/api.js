@@ -51,8 +51,9 @@ class Hasher {
   async finish() { const result = await this.call("end"); this.worker.terminate(); return result; }
 }
 
-/** Sends a file in pieces. The server then compares its SHA-256 with ours. */
-export async function upload(blob, options, progress, signal) {
+/** Sends a file in pieces. The server then compares its SHA-256 with ours.
+ * place() is asked once everything has arrived, for the folder where it goes. unpacking(done, total) follows a ZIP. */
+export async function upload(blob, options, progress, signal, place, unpacking) {
   for (let attempt = 0; ; attempt++) {
     const start = await post("/uploads", { size: blob.size, ...options });
     const hasher = new Hasher();
@@ -60,17 +61,18 @@ export async function upload(blob, options, progress, signal) {
       for (let offset = 0; offset < blob.size;) {
         const piece = blob.slice(offset, offset + start.chunk);
         const buffer = await piece.arrayBuffer();
-        const [end] = await Promise.all([sendPiece(start.id, new Blob([buffer]), offset, signal), hasher.call("sha", buffer.slice(0))]);
+        const [end] = await Promise.all([sendPiece(start.id, new Blob([buffer]), offset, signal, (at) => progress?.(at / blob.size)?.catch(() => {})), hasher.call("sha", buffer.slice(0))]);
         offset = end;
         await progress?.(offset / Math.max(1, blob.size));
       }
       const { sha } = await hasher.finish();
-      let result = await post(`/uploads/${start.id}/finish`, { sha256: sha });
-      for (let delay = 150; result.job; delay = Math.min(delay * 1.5, 3000)) {
+      let result = await post(`/uploads/${start.id}/finish`, { sha256: sha, ...(place && { parent_id: place() }) });
+      for (let delay = 150; result.job; delay = Math.min(delay * 1.5, 400)) {
         await pause(delay);
         const job = await get(`/jobs/${result.job}`);
         if (job.state === "error") throw new ApiError(400, job);
         if (job.state === "done") result = job.node;
+        else if (job.total) await unpacking?.(job.done, job.total);
       }
       return result;
     } catch (e) {
@@ -129,17 +131,26 @@ export async function download(href, t, begin, progress) {
   } finally { hasher.worker.terminate(); }
 }
 
-async function sendPiece(id, piece, offset, signal) {
+async function sendPiece(id, piece, offset, signal, moved) {
   const end = offset + piece.size;
   let at = offset;
   for (let tries = 0; at < end;) {
+    let sending = true;
+    (async () => { // fetch() doesn't tell how far it is, so ask the server what has arrived
+      for (;;) {
+        await pause(250);
+        const seen = sending && await get(`/uploads/${id}`).catch(() => null);
+        if (!sending) return;
+        if (seen && seen.offset > at) moved(seen.offset);
+      }
+    })();
     try {
       at = (await api("PUT", `/uploads/${id}?offset=${at}`, piece.slice(at - offset), { signal })).offset;
     } catch (e) {
       if (e.name === "AbortError" || ++tries > 6 || !(e.status === 0 || e.status >= 500 || e.code === "wrong_offset")) throw e;
       await pause(Math.min(1000 * 2 ** tries, 20000));
       at = (await get(`/uploads/${id}`).catch(() => ({ offset: at }))).offset;
-    }
+    } finally { sending = false; }
   }
   return at;
 }
@@ -171,22 +182,43 @@ export async function zipFolder(files, folders, progress, signal) {
     offset += 30 + name.length + size;
   };
   for (const folder of folders) add(folder + "/", 0, 0, 0, null);
-  for (const { path, file } of files) {
-    const hasher = new Hasher();
-    try {
-      for (let p = 0; p < file.size; p += 8 << 20) {
+  // Starting a worker takes longer than reading a small file, so a few of them do all the files.
+  const crcs = new Array(files.length), readers = Array.from({ length: Math.min(4, files.length) }, () => new Hasher());
+  let next = 0;
+  try {
+    await Promise.all(readers.map(async (reader) => {
+      while (next < files.length) {
         signal?.throwIfAborted();
-        await hasher.call("crc", await file.slice(p, p + (8 << 20)).arrayBuffer());
+        const n = next++, { path, file } = files[n], { crc, failed } = await reader.call("file", file);
+        if (failed) throw new Error(`“${path}” can't be read.`);
+        crcs[n] = crc;
+        done += file.size;
+        await progress?.(done / Math.max(1, total));
       }
-      add(path, file.size, (await hasher.finish()).crc, file.lastModified, file);
-    } finally { hasher.worker.terminate(); }
-    done += file.size;
-    await progress?.(done / Math.max(1, total));
-  }
+    }));
+  } finally { readers.forEach((r) => r.worker.terminate()); }
+  files.forEach(({ path, file }, n) => add(path, file.size, crcs[n], file.lastModified, file));
   const directory = new Blob(central), end = new DataView(new ArrayBuffer(22)), count = files.length + folders.length;
   end.setUint32(0, 0x06054b50, true); end.setUint16(8, count, true); end.setUint16(10, count, true);
   end.setUint32(12, directory.size, true); end.setUint32(16, offset, true);
   return new Blob([...parts, directory, end.buffer]);
 }
-export const fitsInZip = (files, folders) =>
-  files.length + folders.length < 65000 && files.reduce((n, f) => n + f.file.size + 2 * f.path.length + 200, 0) < 3.9e9;
+/** A plain ZIP holds up to 4 GB and 65,535 files, so a large folder becomes several. Each is {files, folders}.
+ * A file that doesn't fit in any is in one by itself, with alone: true. */
+export function zipLoads(files, folders) {
+  const loads = [], alone = [];
+  let load = null, room = 0;
+  const start = () => loads.push(load = { files: [], folders: [] }) && (room = 3.9e9);
+  const take = (list, item, bytes) => {
+    if (!load || bytes > room || load.files.length + load.folders.length >= 65000) start();
+    load[list].push(item);
+    room -= bytes;
+  };
+  for (const f of folders) take("folders", f, 400 + 6 * f.length);
+  for (const f of files) {
+    const bytes = f.file.size + 400 + 6 * f.path.length;
+    if (bytes > 3.9e9) alone.push({ files: [f], folders: [], alone: true }); else take("files", f, bytes);
+  }
+  if (!load && !alone.length) start(); // an empty folder
+  return [...loads, ...alone];
+}

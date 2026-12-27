@@ -237,7 +237,7 @@ def test_new_accounts_wait_for_the_owner(home, owner, cloud):
     assert made.json() == {"waiting": True} and "set-cookie" not in made.headers
     assert login(home, 403, username="carol")["code"] == "waiting"
     assert login(home, 401, username="carol", password="wrong wrong wrong")["code"] == "wrong_login"
-    assert "Carol" not in str(owner("GET", "/people")) and "$argon2" not in str(owner("GET", "/admin/signups"))
+    assert "Carol" not in str(owner("GET", "/admin/users")) and "$argon2" not in str(owner("GET", "/admin/signups"))
     assert sign_up(home, "CAROL").status_code == 409 and sign_up(home, "ada").status_code == 409
     assert owner.me["waiting"] == 1 and owner("GET", "/revision") != before
     asked = owner("GET", "/admin/signups")["waiting"][0]
@@ -308,3 +308,13 @@ def test_weak_passwords(home, owner, password):
 def test_secrets_are_not_stored_in_clear(cloud, owner):
     dump = "\n".join(cloud.db.conn.iterdump())
     assert PASSWORD not in dump and owner.token not in dump
+
+
+def test_a_tunnel_that_was_left_on_is_turned_off(cloud, monkeypatch):
+    """The program was stopped by force, and the Funnel was turned off or changed since."""
+    ran = []
+    monkeypatch.setattr(cloud.funnel, "_quick", lambda command, timeout=20: (ran.append(command), (0, ""))[1])
+    cloud.db.set_setting("funnel_undo", ["tailscale", "funnel", "off"])
+    cloud.funnel.start()
+    cloud.funnel._starting.join(5)
+    assert ran == [["tailscale", "funnel", "off"]] and cloud.db.get_setting("funnel_undo") is None and cloud.funnel.state == "off"

@@ -59,6 +59,22 @@ That's it. This computer is now the server, at `localhost`, and there is only th
 
 Optional: install [LibreOffice](https://www.libreoffice.org/download/) on the same computer. Office previews then look like the real document. Without it you get a simpler view.
 
+### Commands in the terminal
+
+The terminal window stays open while the cloud runs. Type a command after the `>` and press Enter:
+
+| Command | What it does |
+|---|---|
+| `help` | Lists the commands |
+| `status` | Whether the cloud and the Funnel are running, and the address |
+| `open` | Opens the cloud in your browser |
+| `port 9000` | Changes the port and restarts. The Funnel uses the next number, here 9001. Apps and bookmarks with the old port need the new one. |
+| `build` | [Builds the client app](#build-the-client-app) |
+| `restart` | Stops the cloud and starts it again |
+| `stop` | Stops the cloud and its Funnel |
+
+**Quit** in the tray and closing the terminal window also stop the cloud and its Funnel. If the computer crashed or was switched off, Tailscale may keep an old Funnel. It leads nowhere, and the next start cleans it up. A tunnel you run yourself isn't touched.
+
 <details>
 <summary><b>A home server without a screen</b></summary>
 
@@ -177,7 +193,7 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 ## Invite people and share
 
-**Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account, and see the names of the others.
+**Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account.
 
 **Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**.
 
@@ -187,11 +203,17 @@ Under **Settings > People** you can also reset passwords and turn accounts off.
 
 **Share a file or folder:** right-click > **Share**.
 
-- **People:** pick someone, or a group, and choose view, comment or edit. It appears under their **Shared** page. Remove them whenever you like.
+- **People:** type the exact username of a person, or the exact name of a group, and choose view, comment or edit. It appears under their **Shared** page. Remove them whenever you like.
 - **Share key:** a short code that people with an account type in. Set when it ends and how many people can use it. Cancelling a key takes access away from everyone who used it.
 - **Public link:** opens without an account. You can add a password and an end date.
 
 People outside your home need Funnel set to **Anyone I share with**.
+
+**Usernames are private.** There is no list of the people here, and no suggestions while typing. People tell each other their username, which is under **Settings > Sharing**. A wrong username, someone who blocked you, and someone who only takes files from trusted accounts all give the same answer, and guessing is limited to ten tries in five minutes. People who share with each other see their *names*. Someone who never entered a name shows their username there. Only the owner of the cloud sees all accounts.
+
+**Who can share with you:** under **Settings > Sharing**, choose everyone who knows your username, or only accounts on your trusted list. The second one also hides what others shared before, and what they share with your groups, until you trust them.
+
+**Block an account:** on the same page, or right-click something under **Shared**. You two can't share with each other, and what you already shared directly or through a group is hidden on both sides. No files are deleted, and unblocking brings everything back. If you are both in a group, you stay in it and still get what the others share. Public links work without an account, and the members of a shared drive are up to its manager, so a block changes neither.
 
 ## Let people sign in with Google or Microsoft
 
@@ -222,9 +244,10 @@ After that, everyone finds **Use email** under **Settings > Password and securit
 
 - **Several files:** drag a box over them. In the list, start on an empty part of a row, because dragging a name or an icon moves the file. Hold Shift or Ctrl (Mac: Cmd) to add to what is selected. Ctrl+A selects everything. On a phone, hold one file, close the menu, then tap the others.
 - **Move them:** drag any selected file to a folder, and all of them go along.
-- **Downloads:** a panel opens with the status, the size so far and in total, the percentage, the speed and the time left, and with **Pause** and **Stop**. A click on a transfer shows or hides its details. Several files or a folder arrive as one ZIP. After a pause or a lost connection, a download continues where it stopped. The panel closes by itself when everything is finished, and stays open after an error.
+- **Downloads:** **Download** saves to your Downloads folder, and never replaces a file there. **Download as…** in the same menu lets you choose the folder and the name first. In a browser, only Chrome and Edge offer it. A panel opens with the status, the size so far and in total, the percentage, the speed and the time left, and with **Pause** and **Stop**. A click on a transfer shows or hides its details. Several files or a folder arrive as one ZIP. After a pause or a lost connection, a download continues where it stopped. What is finished or stopped leaves the panel by itself, and the panel closes with the last one. What failed stays, with **Try again**.
+- **Paths:** the details of a transfer show where it goes: a folder in the cloud for an upload, and a file on your computer for a download. **Change** picks another place while it runs, and nothing is sent again. Until a transfer is complete, it waits in a temporary place, and only the finished file moves to its folder. If that disk is full or unplugged, the app keeps the finished download, so you can choose another folder.
 
-In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A paused download is lost when you close the page or quit the app.
+In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A web page can't see the folders of your computer, so it can't show a full path. Chrome and Edge let you change where a download of up to 500 MB is saved. Safari and Firefox always use the browser's own download folder. Uploads show and change their path in every browser. A paused download is lost when you close the page or quit the app.
 
 ## Reach it from anywhere with Funnel
 
@@ -298,7 +321,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | A client says it isn't the server it was set to use | The server was set up again and has a new certificate. Choose **Change server** and check it again, or build a client with a locked address again. |
 | "Your files are stored in …, but that folder isn't there" | Connect the disk it is on. If its folder got another name, run `./start.sh server --use-data FOLDER`. |
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
-| "Port 8765 is already in use" | It is already running. Look in the tray. |
+| "Port 8765 is already in use" | It is already running. Look in the tray. If another program uses the port, start with another one: `./start.sh server --port 9000`. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
 | Someone lost their two-factor phone or mailbox | They can use a backup code, or the owner turns it off under **Settings > People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |

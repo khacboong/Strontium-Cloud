@@ -1,5 +1,7 @@
 """The client and sync against a real server, with encryption on."""
 
+import errno
+import hashlib
 import os
 import socket
 import ssl
@@ -9,7 +11,7 @@ import zipfile
 import httpx
 import pytest
 
-from strontium.client.api import ApiError, CloudClient, probe
+from strontium.client.api import ApiError, CloudClient, probe, put_in_place
 from strontium.client.photos import PhotoBackup
 from strontium.client.sync import TRASH, SyncFolder, SyncStopped
 
@@ -70,9 +72,9 @@ def break_after(monkeypatch, client, times, size=700_000):
                 left[0] -= 1
                 pieces = response.iter_raw
 
-                def broken(n):
+                def broken():
                     done = 0
-                    for piece in pieces(n):
+                    for piece in pieces(1 << 18):
                         yield piece
                         done += len(piece)
                         if done > size:
@@ -238,3 +240,55 @@ def test_photo_backup(server, tmp_path):
     assert backup("s1") == (0, 0)
     assert backup("s2") == (0, 0)  # another device with the same photo
     assert [p["name"] for p in server.get("/photos")].count("1.jpg") == 1
+
+
+def test_a_download_moves_safely_to_another_disk(tmp_path, monkeypatch):
+    part, disk = tmp_path / "x.part", tmp_path / "disk"
+    disk.mkdir()
+    data = os.urandom(3_000_000)
+    part.write_bytes(data)
+    sha, target = hashlib.sha256(data).hexdigest(), disk / "x.bin"
+    target.write_bytes(b"old")
+    real, fsync = os.stat, os.fsync
+
+    def stat(path, **kwargs):  # as if it were another disk
+        found = real(path, **kwargs)
+        return os.stat_result([*found[:2], 99, *found[3:]]) if str(path) == str(disk) else found
+
+    monkeypatch.setattr(os, "stat", stat)
+
+    def full(_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(ApiError, match="disk is full"):
+        put_in_place(part, target, sha)
+    assert part.exists() and target.read_bytes() == b"old" and len(list(disk.iterdir())) == 1
+    monkeypatch.setattr(os, "fsync", fsync)
+    put_in_place(part, target, sha)
+    assert target.read_bytes() == data and not part.exists() and len(list(disk.iterdir())) == 1
+
+
+def test_progress_follows_what_has_arrived(server, remote, tmp_path, monkeypatch):
+    """Also in the middle of a piece, on a slow connection."""
+    from strontium.client import api
+
+    source = tmp_path / "a.bin"
+    source.write_bytes(os.urandom(4_000_000))  # less than one piece
+    monkeypatch.setattr(api, "LOOK", 0.02)
+    read = api._Parts.__iter__
+    monkeypatch.setattr(api._Parts, "__iter__", lambda self: (time.sleep(0.01) or part for part in read(self)))
+    seen = []
+    server.upload(source, parent_id=remote, progress=lambda done, total: seen.append(done))
+    assert len(set(seen)) > 5 and seen == sorted(seen) and seen[-1] == 4_000_000
+
+
+def test_a_folder_reports_its_steps(server, remote, tmp_path):
+    folder = tmp_path / "Many"
+    for i in range(1500):
+        (folder / f"d{i % 10}").mkdir(parents=True, exist_ok=True)
+        (folder / f"d{i % 10}" / f"{i}.txt").write_text(f"text {i}")
+    steps, parts = [], []
+    server.upload_folder(folder, remote, say=steps.append, progress=lambda done, total: parts.append(done / total))
+    assert steps[0] == "Packing" and any(s.startswith("Unpacking on the server") for s in steps)
+    assert parts == sorted(parts) and parts[-1] <= 1

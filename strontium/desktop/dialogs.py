@@ -30,6 +30,7 @@ from .widgets import (
     Dialog,
     Pane,
     TabbedDialog,
+    ask,
     avatar_label,
     button,
     can,
@@ -108,29 +109,42 @@ def qr_label(client: CloudClient, text: str) -> QLabel:
 # ---- sharing ------------------------------------------------------------------
 
 
+def add_person(title: str, done: Callable[[str], None]) -> object:
+    """A box for someone's exact username. There is no list to pick from, so that nobody can look up other people."""
+    name = text_input(hint="Exact username")
+    name.setAccessibleName("Exact username")
+    name.returnPressed.connect(lambda: done(name.text()))
+    return row((name, 1), button(title, lambda: done(name.text())))
+
+
 def share_dialog(parent: QWidget, client: CloudClient, node: dict, me: dict, changed: Callable) -> None:
     path = f"/nodes/{node['id']}"
 
     def load():
-        return client.get(f"{path}/sharing"), client.get("/people")
+        return client.get(f"{path}/sharing")
 
-    def people(data):
-        info, who = data
-        options = [(None, "Choose a person or group")]
-        options += [(("group_id", g["id"]), f"{g['name']} (group)") for g in who["groups"]]
-        options += [(("user_id", u["id"]), f"{u['display_name']} ({u['username']})") for u in who["users"] if u["id"] != me["id"]]
-        target, role = chooser(options), chooser(ROLES)
+    def people(info):
+        kind, name, role = chooser([("username", "Person"), ("group", "Group")]), text_input(), chooser(ROLES)
+
+        def hint() -> None:
+            text = "Exact group name" if kind.currentData() == "group" else "Exact username"
+            name.setPlaceholderText(text)
+            name.setAccessibleName(text)
 
         def share() -> None:
-            choice = target.currentData()
-            if choice:
-                act(tab_people, lambda: client.post(f"{path}/shares", role=role.currentData(), **{choice[0]: choice[1]}))
+            body = {"role": role.currentData(), kind.currentData(): name.text()}
+            act(tab_people, lambda: client.post(f"{path}/shares", **body))
 
-        yield row((target, 1), role, button("Share", share, "primary"))
+        hint()
+        kind.currentIndexChanged.connect(hint)
+        name.returnPressed.connect(share)
+        yield row(kind, (name, 1), role, button("Share", share, "primary"))
+        yield label("Ask people for their username. It's under Settings > Sharing.", "muted", wrap=True)
         yield label("Who has access", "strong")
         yield row(icon_label("lock"), (label(info["owner"]), 1), label("Owner", "muted"))
         for s in info["shares"]:
             notes = [
+                "Has no access, because you blocked this account" if s.get("blocked") else "",
                 "Joined with a key" if s["via_key"] else "",
                 f"until {when(s['expires_at'])}" if s["expires_at"] else "",
                 f"Through the folder “{s['inherited_from']}”" if s["inherited_from"] else "",
@@ -144,8 +158,7 @@ def share_dialog(parent: QWidget, client: CloudClient, node: dict, me: dict, cha
                 line.addWidget(icon_button("close", f"Remove {s['name']}", lambda i=s["id"]: act(tab_people, lambda: client.delete(f"/shares/{i}"))))
             yield line
 
-    def keys(data):
-        info, _ = data
+    def keys(info):
         yield label("Someone with an account on this cloud enters the key to get access. When a key expires or you cancel it, "
                     "everyone who used it loses access.", "muted", wrap=True)  # fmt: skip
         for k in info["keys"]:
@@ -163,8 +176,7 @@ def share_dialog(parent: QWidget, client: CloudClient, node: dict, me: dict, cha
         yield card(label("New key", "strong"), row(field("Access", role), field("Expires", expires), field("How many people", uses)),
                    button("Create key", create, "primary", "key"))  # fmt: skip
 
-    def links(data):
-        info, _ = data
+    def links(info):
         yield label("Anyone with the link can view and download, without an account.", "muted", wrap=True)
         if not info["links_work_outside"]:
             yield card(row(icon_label("home"), (label("Links only work on your home network right now. The owner can open them to everyone under Funnel.", wrap=True), 1)))
@@ -188,8 +200,7 @@ def drive_dialog(parent: QWidget, client: CloudClient, drive: dict, changed: Cal
     editable = drive["role"] == "manager"
     roles = [*ROLES, ("manager", "Manager")]
 
-    def draw(data):
-        members, who = data
+    def draw(members):
         for m in members:
             if editable:
                 role = chooser([*roles, ("none", "Remove")], m["role"])
@@ -199,15 +210,10 @@ def drive_dialog(parent: QWidget, client: CloudClient, drive: dict, changed: Cal
             else:
                 role = label(dict(roles)[m["role"]], "muted")
             yield row(avatar_label(m["display_name"]), (label(m["display_name"]), 1), role)
-        rest = [u for u in who["users"] if u["id"] not in {m["id"] for m in members}]
-        if editable and rest:
-            add = chooser([(None, "Add someone"), *((u["id"], u["display_name"]) for u in rest)])
-            add.currentIndexChanged.connect(
-                lambda _: act(pane, lambda i=add.currentData(): client.put(f"/drives/{drive['id']}/members/{i}", role="editor"))
-            )
-            yield add
+        if editable:
+            yield add_person("Add", lambda name: act(pane, lambda: client.post(f"/drives/{drive['id']}/members", username=name)))
 
-    pane = Pane(lambda: (client.get(f"/drives/{drive['id']}/members"), client.get("/people")), draw)
+    pane = Pane(lambda: client.get(f"/drives/{drive['id']}/members"), draw)
     box = Dialog(parent, f"Members of {drive['name']}", 480, 420).fill(pane)
     box.fill(box.error)
     box.finished.connect(lambda _: changed())
@@ -291,35 +297,52 @@ def pair_dialog(parent: QWidget, client: CloudClient) -> None:
 
 
 def groups_pane(client: CloudClient, me: dict) -> Pane:
-    def edit(users: list[dict], group: dict | None) -> None:
-        box = Dialog(pane.window(), "Edit group" if group else "New group", 400)
-        name = text_input(group["name"] if group else "")
-        picks = [(u["id"], check(u["display_name"], bool(group) and u["id"] in group["members"])) for u in users]
+    def edit(group_id: str) -> None:
+        path = f"/groups/{group_id}"
+        box = Dialog(pane.window(), "Edit group", 460, 420)
 
-        def save() -> None:
-            body = {"name": name.text(), "members": [i for i, c in picks if c.isChecked()]}
-            box.attempt(lambda: client.put(f"/groups/{group['id']}", **body) if group else client.post("/groups", **body), lambda _: (box.accept(), pane.reload()))
+        def members(groups):
+            group = next(g for g in groups if g["id"] == group_id)
+            name = text_input(group["name"])
+            line = row()
+            line.addLayout(field("Name", name), 1)
+            line.addWidget(button("Rename", lambda: act(inside, lambda new=name.text(): client.put(path, name=new))), 0, Qt.AlignmentFlag.AlignBottom)
+            yield line
+            yield label("Members", "strong")
+            for m in group["members"]:
+                remove = icon_button("close", f"Remove {m['display_name']}", lambda i=m["id"]: act(inside, lambda: client.delete(f"{path}/members/{i}")))
+                yield row(avatar_label(m["display_name"]), (label(m["display_name"]), 1), remove)
+            yield add_person("Add", lambda name: act(inside, lambda: client.post(f"{path}/members", username=name)))
 
-        box.fill(field("Name", name), label("Members", "strong"), *(c for _, c in picks), box.error, row("stretch", button("Save", save, "primary")))
+        inside = Pane(lambda: client.get("/groups"), members)
+        box.fill(inside, box.error)
+        box.finished.connect(lambda _: pane.reload())
+        inside.reload()
         box.open()
 
-    def draw(data):
-        users, groups = data["users"], data["groups"]
-        yield label("Share with a whole group at once, such as your family or a class.", "muted", wrap=True)
+    def draw(groups):
+        yield label("Share with a whole group at once, such as your family or a class. People type the exact name of the group to share with it.", "muted", wrap=True)
         for g in groups:
-            members = ", ".join(u["display_name"] for u in users if u["id"] in g["members"]) or "Nobody yet"
+            path = f"/groups/{g['id']}"
+            members = ", ".join(m["display_name"] for m in g["members"]) or "Nobody yet" if g["manages"] else f"{g['count']} {'member' if g['count'] == 1 else 'members'}"
             line = row(icon_label("people"))
             line.addLayout(col(label(g["name"]), label(members, "muted", wrap=True), gap=2), 1)
-            if me["role"] == "owner" or g["created_by"] == me["id"]:
-                line.addWidget(button("Edit", lambda g=g: edit(users, g)))
-                line.addWidget(button("Delete", lambda g=g: confirm(
+            if g["manages"]:
+                line.addWidget(button("Edit", lambda i=g["id"]: edit(i)))
+                line.addWidget(button("Delete", lambda g=g, p=path: confirm(
                     pane, f"Delete the group {g['name']}?", "Its members lose access to everything shared with the group.", "Delete",
-                    lambda: act(pane, lambda: client.delete(f"/groups/{g['id']}")),
+                    lambda: act(pane, lambda: client.delete(p)),
+                ), "danger"))  # fmt: skip
+            else:
+                line.addWidget(button("Leave", lambda g=g, p=path: confirm(
+                    pane, f"Leave the group {g['name']}?", "You lose access to everything shared with the group.", "Leave",
+                    lambda: act(pane, lambda: client.delete(f"{p}/members/{me['id']}")),
                 ), "danger"))  # fmt: skip
             yield line
-        yield row(button("New group", lambda: edit(users, None), "primary", "plus"), "stretch")
+        new = button("New group", lambda: ask(pane, "New group", "Name", lambda name: act(pane, lambda: client.post("/groups", name=name)), ok="Create"), "primary", "plus")
+        yield row(new, "stretch")
 
-    pane = Pane(lambda: client.get("/people"), draw)
+    pane = Pane(lambda: client.get("/groups"), draw)
     return pane
 
 
@@ -481,12 +504,18 @@ class FunnelPane(Pane):
 
 def move_dialog(parent: QWidget, client: CloudClient, nodes: list[dict], drives: list[dict], done: Callable[[str, str], None]) -> None:
     title = f"Move “{nodes[0]['name']}”" if len(nodes) == 1 else f"Move {len(nodes)} items"
+    folder_dialog(parent, client, title, "Move here", drives, done, {n["id"] for n in nodes})
+
+
+def folder_dialog(
+    parent: QWidget, client: CloudClient, title: str, action: str, drives: list[dict], done: Callable[[str, str], None], hidden: set[str] = frozenset()
+) -> None:
+    """Pick a folder in the cloud. done gets its id and name."""
     box = Dialog(parent, title, 420, 460)
     tree = QTreeWidget()
     tree.setObjectName("side")
     tree.setHeaderHidden(True)
-    moving = {n["id"] for n in nodes}
-    ok = button("Move here", look="primary")
+    ok = button(action, look="primary")
     ok.setEnabled(False)
 
     def add(above, node_id: str, name: str, icon: str) -> None:
@@ -501,7 +530,7 @@ def move_dialog(parent: QWidget, client: CloudClient, nodes: list[dict], drives:
 
         def show(children: list[dict]) -> None:
             for c in children:
-                if c["kind"] == "folder" and c["id"] not in moving and can(c, "editor"):
+                if c["kind"] == "folder" and c["id"] not in hidden and can(c, "editor"):
                     add(item, c["id"], c["name"], "folder")
             if not item.childCount():
                 item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicator)

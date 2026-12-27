@@ -31,27 +31,33 @@ function tabs(entries, first = 0) {
 
 // ---- sharing ---------------------------------------------------------------
 
+const onEnter = (input, work) => input.addEventListener("keydown", (e) => { if (e.key === "Enter") work(); });
+
+/** A box for someone's exact username. There is no list to pick from, so that nobody can look up other people. */
+export function addPerson(label, work) {
+  const name = el("input", { class: "grow", placeholder: "Exact username", "aria-label": "Exact username", autocomplete: "off", autocapitalize: "none", spellcheck: false }), error = el("p", { class: "error small" });
+  const add = () => attempt(() => work(name.value), error);
+  onEnter(name, add);
+  return [el("div", { class: "row" }, name, button(label, add)), error];
+}
+
 export function shareDialog(node, me, onclose) {
   const people = async (reload) => {
-    const [info, who] = await Promise.all([get(`/nodes/${node.id}/sharing`), get("/people")]);
-    const error = el("p", { class: "error small" });
-    const options = [["", "Choose a person or group"], ...who.groups.map((g) => [`g${g.id}`, `${g.name} (group)`]),
-      ...who.users.filter((u) => u.id !== me.id).map((u) => [`u${u.id}`, `${u.display_name} (${u.username})`])];
-    const target = choose(options, ""), role = choose(ROLES, "viewer");
-    target.className = "grow";
-    const share = button("Share", () => attempt(async () => {
-      if (!target.value) throw new Error("Choose who to share with.");
-      const id = target.value.slice(1);
-      await post(`/nodes/${node.id}/shares`, { role: role.value, [target.value[0] === "g" ? "group_id" : "user_id"]: id });
-      reload();
-    }, error), "primary");
+    const info = await get(`/nodes/${node.id}/sharing`), error = el("p", { class: "error small" });
+    const name = el("input", { class: "grow", autocomplete: "off", autocapitalize: "none", spellcheck: false });
+    const hint = () => { name.placeholder = kind.value === "group" ? "Exact group name" : "Exact username"; name.setAttribute("aria-label", name.placeholder); };
+    const kind = choose([["username", "Person"], ["group", "Group"]], "username", hint), role = choose(ROLES, "viewer");
+    hint();
+    const share = () => attempt(async () => { await post(`/nodes/${node.id}/shares`, { role: role.value, [kind.value]: name.value }); reload(); }, error);
+    onEnter(name, share);
     return [
-      el("div", { class: "row wrap" }, target, role, share), error,
+      el("div", { class: "row wrap" }, kind, name, role, button("Share", share, "primary")), error,
+      el("p", { class: "muted small" }, "Ask people for their username. It's under Settings > Sharing."),
       el("h3", {}, "Who has access"),
       el("div", { class: "row" }, icon("lock"), el("span", { class: "grow" }, info.owner), el("span", { class: "muted" }, "Owner")),
       info.shares.map((s) => el("div", { class: "row" }, icon(s.kind === "group" ? "people" : s.via_key ? "key" : "share"),
         el("div", { class: "grow" }, el("div", { class: "cut" }, s.name),
-          el("div", { class: "muted small" }, [s.via_key && "Joined with a key", s.expires_at && `until ${when(s.expires_at)}`, s.inherited_from && `Through the folder “${s.inherited_from}”`].filter(Boolean).join(", "))),
+          el("div", { class: "muted small" }, [s.blocked && "Has no access, because you blocked this account", s.via_key && "Joined with a key", s.expires_at && `until ${when(s.expires_at)}`, s.inherited_from && `Through the folder “${s.inherited_from}”`].filter(Boolean).join(", "))),
         el("span", { class: "muted" }, ROLES.find((r) => r[0] === s.role)[1]),
         !s.inherited_from && iconButton("close", `Remove ${s.name}`, () => attempt(async () => { await del(`/shares/${s.id}`); reload(); })))),
     ];
@@ -101,13 +107,12 @@ export function driveDialog(drive, me, onclose) {
   const box = el("div", { class: "col" });
   const canEdit = drive.role === "manager";
   const draw = () => attempt(async () => {
-    const [members, who] = await Promise.all([get(`/drives/${drive.id}/members`), get("/people")]);
+    const members = await get(`/drives/${drive.id}/members`);
     const set = (id, role) => attempt(async () => { await put(`/drives/${drive.id}/members/${id}`, { role }); await draw(); });
-    const rest = who.users.filter((u) => !members.some((m) => m.id === u.id));
     box.replaceChildren(
       ...members.map((m) => el("div", { class: "row" }, avatar(m), el("span", { class: "grow cut" }, m.display_name),
         canEdit ? choose([...roles, ["none", "Remove"]], m.role, (v) => set(m.id, v)) : el("span", { class: "muted" }, roles.find((r) => r[0] === m.role)[1]))),
-      canEdit && rest.length ? field("Add someone", choose([["", "Choose a person"], ...rest.map((u) => [u.id, u.display_name])], "", (v) => v && set(v, "editor"))) : "",
+      ...(canEdit ? addPerson("Add", async (username) => { await post(`/drives/${drive.id}/members`, { username }); await draw(); }) : []),
     );
   });
   draw();

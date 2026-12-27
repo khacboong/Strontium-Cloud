@@ -71,6 +71,13 @@ if (typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlob
   onmessage = ({ data: [action, buffer] }) => {
     if (action === "start") { sha = new Sha256(); crc = 0; return; }
     if (action === "sha") { sha.add(new Uint8Array(buffer)); postMessage(null); return; }
+    if (action === "file") { // the CRC-32 of a whole file
+      crc = 0;
+      (async () => {
+        for (let p = 0; p < buffer.size; p += 8 << 20) crc = crc32(new Uint8Array(await buffer.slice(p, p + (8 << 20)).arrayBuffer()), crc);
+      })().then(() => postMessage({ crc }), () => postMessage({ failed: true }));
+      return;
+    }
     if (action === "crc") { crc = crc32(new Uint8Array(buffer), crc); postMessage(null); return; }
     postMessage({ sha: sha.hex(), crc });
   };

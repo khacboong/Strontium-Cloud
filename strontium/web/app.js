@@ -1,8 +1,8 @@
 // The browser version of Strontium Cloud.
-import { del, events, fitsInZip, get, patch, post, put, safeName, upload, whenCodeNeeded, zipFolder } from "./api.js";
+import { del, events, get, patch, post, put, safeName, upload, whenCodeNeeded, zipFolder, zipLoads } from "./api.js";
 import { codeDialog, driveDialog, pairDialog, shareDialog } from "./dialogs.js";
 import { settingsSections } from "./settings.js";
-import { addDownload, addUpload, whenIdle } from "./transfers.js";
+import { addDownload, addDownloadAs, addUpload, canSaveAs, whenChanging, whenIdle } from "./transfers.js";
 import { NAMES, providerButtons, started } from "./providers.js";
 import { nodeUrls, openPreview } from "./preview.js";
 import {
@@ -482,11 +482,12 @@ function actionsFor(some) {
   }
   return [
     single && [n.kind === "folder" ? "folder" : "file", "Open", () => openNode(n)], single && can(n, "manager") && n.parent_id && ["share", "Share", () => shareDialog(n, me, () => refresh(true))],
-    ["download", "Download", () => downloadNodes(some)], "-",
+    ["download", "Download", () => downloadNodes(some)], canSaveAs && ["folder", "Download as…", () => downloadNodes(some, addDownloadAs)], "-",
     single && edit && ["edit", "Rename", () => rename(n)], edit && ["move", "Move", () => moveDialog(some)], single && ["copy", "Make a copy", () => change(() => post(`/nodes/${n.id}/copy`, { parent_id: can(n, "editor") && folder && can(folder, "editor") ? folder.id : me.root_id }), "Copied")],
     ["star", n.starred ? "Remove star" : "Add star", () => change(async () => { for (const x of some) await put(`/nodes/${x.id}/star`, { on: !n.starred }); })],
     single && ["info", "Details", () => { showDetails = true; drawFiles(); drawDetails(); }], single && view.page !== "folder" && n.parent_id && ["folder", "Show in folder", () => go(n.parent_id)], "-",
     edit && ["trash", "Move to trash", () => trash(some.map((x) => x.id))],
+    single && view.page === "shared" && n.shared_by && ["lock", `Block ${n.shared_by}`, () => block(n)],
   ];
 }
 function itemMenu(e, n) {
@@ -496,17 +497,25 @@ function itemMenu(e, n) {
   const r = e.currentTarget?.getBoundingClientRect?.();
   menu(e.clientX || r.left, e.clientY || r.bottom, actionsFor(some.length ? some : [n]));
 }
+async function block(n) {
+  const text = "You two can't share with each other any more, and what you already shared is hidden on both sides. No files are deleted. You can undo this under Settings > Sharing.";
+  if (await confirm(`Block ${n.shared_by}?`, text, "Block")) await change(() => post("/me/contacts", { kind: "blocked", node_id: n.id }), `${n.shared_by} is blocked`);
+}
 async function rename(n) { const name = await ask("Rename", "Name", n.name, "Rename"); if (name && name !== n.name) await change(() => patch(`/nodes/${n.id}`, { name })); }
 const trash = (ids) => change(async () => { for (const id of ids) await del(`/nodes/${id}`); }, [ids.length === 1 ? "Moved to the trash" : `${ids.length} items moved to the trash`, "Undo", () => change(async () => { for (const id of ids) await post(`/nodes/${id}/restore`); })]);
 const move = (ids, target) => change(async () => { for (const id of ids) if (id !== target.id) await patch(`/nodes/${id}`, { parent_id: target.id }); }, `Moved to ${target.name}`);
-function downloadNodes(some) {
+function downloadNodes(some, add = addDownload) {
   const href = some.length === 1 ? nodeUrls(some[0]).download : `/api/zip?ids=${some.map((n) => n.id).join(",")}`;
   const [n] = some;
-  addDownload(some.length === 1 ? (n.kind === "file" ? n.name : `${n.name}.zip`) : "Strontium Cloud.zip", href);
+  add(some.length === 1 ? (n.kind === "file" ? n.name : `${n.name}.zip`) : "Strontium Cloud.zip", href);
 }
 function moveDialog(some) {
+  folderDialog(some.length === 1 ? `Move “${some[0].name}”` : `Move ${some.length} items`, "Move here", (target) => move(some.map((n) => n.id), target), some.map((n) => n.id));
+}
+/** Pick a folder in the cloud. done gets the folder. */
+function folderDialog(title, action, done, hidden = []) {
   let target = null;
-  const tree = el("div", { class: "col tight" }), expanded = new Set(), ok = button("Move here", () => { box.close(); move(some.map((n) => n.id), target); }, "primary");
+  const tree = el("div", { class: "col tight" }), expanded = new Set(), ok = button(action, () => { box.close(); done(target); }, "primary");
   ok.disabled = true;
   const draw = async () => {
     const rows = [];
@@ -515,14 +524,15 @@ function moveDialog(some) {
         el("span", { class: `twist ${expanded.has(n.id) ? "open" : ""}` }, icon("chevron")), icon(iconName || "folder"), el("span", { class: "cut" }, n.name));
       row.style.paddingLeft = `${4 + depth * 16}px`;
       rows.push(row);
-      if (expanded.has(n.id)) for (const c of (await get(`/nodes/${n.id}/children`)).filter((c) => c.kind === "folder" && !some.some((s) => s.id === c.id))) await add(c, depth + 1);
+      if (expanded.has(n.id)) for (const c of (await get(`/nodes/${n.id}/children`)).filter((c) => c.kind === "folder" && !hidden.includes(c.id))) await add(c, depth + 1);
     };
     for (const d of drives.filter((d) => CAN[d.role] >= 3)) await add({ id: d.root_id, name: d.name }, 0, d.kind === "personal" ? "drive" : "shared-drive");
     tree.replaceChildren(...rows);
   };
   attempt(draw);
-  const box = dialog(some.length === 1 ? `Move “${some[0].name}”` : `Move ${some.length} items`, tree, { footer: [button("Cancel", () => box.close()), ok] });
+  const box = dialog(title, tree, { footer: [button("Cancel", () => box.close()), ok] });
 }
+whenChanging((done) => folderDialog("Upload to another folder", "Use this folder", (n) => done(n.id)));
 function openNode(n) { if (view.page === "trash") { toast("Restore it from the trash to open it."); return; } n.kind === "folder" ? go(n.id) : openFile(n); }
 function openFile(n) {
   const files = sorted().filter((x) => x.kind === "file");
@@ -628,28 +638,28 @@ async function activity(n) {
 
 whenIdle(() => refresh(true));
 function uploadFile(file, parent, options = {}) {
-  addUpload(file.name, file.size, (progress, signal) => upload(file, { parent_id: parent, name: safeName(file.name), modified_at: Math.max(0, file.lastModified / 1000), ...options }, progress, signal));
+  addUpload(file.name, file.size, parent, (t, progress, signal) => upload(file, { parent_id: t.target, name: safeName(file.name), modified_at: Math.max(0, file.lastModified / 1000), ...options }, progress, signal, t.settle));
 }
-/** Zip, send, and let the server unpack. Folders too large for a plain ZIP go file by file. */
+/** Zip, send, and let the server unpack. A very large folder goes in several parts, which the server puts together. */
 function uploadFolder(name, files, folders, parent) {
   const total = files.reduce((n, f) => n + f.file.size, 0) || 1;
-  addUpload(name, total, async (progress, signal) => {
-    if (fitsInZip(files, folders)) {
-      const zip = await zipFolder(files, folders, (p) => progress(p * 0.3, "Packing"), signal);
-      await upload(zip, { parent_id: parent, name: safeName(name), unpack: true }, (p) => progress(0.3 + p * 0.7, p < 1 ? "Uploading" : "Unpacking on the server"), signal);
-      return;
-    }
-    const made = new Map([["", (await post("/folders", { parent_id: parent, name: safeName(name), exist_ok: true })).id]]);
-    const folderFor = async (path) => {
-      if (!made.has(path)) { const cut = path.lastIndexOf("/"); made.set(path, (await post("/folders", { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), exist_ok: true })).id); }
-      return made.get(path);
-    };
-    for (const f of folders) await folderFor(f);
-    let done = 0;
-    for (const { path, file } of files) {
-      const cut = path.lastIndexOf("/");
-      await upload(file, { parent_id: await folderFor(path.slice(0, Math.max(0, cut))), name: path.slice(cut + 1), modified_at: file.lastModified / 1000 }, (p) => progress((done + p * file.size) / total), signal);
-      done += file.size;
+  addUpload(name, total, parent, async (t, progress, signal) => {
+    const loads = zipLoads(files, folders), top = safeName(name);
+    let before = 0;
+    for (const [i, load] of loads.entries()) {
+      const share = loads.length === 1 ? 1 : load.files.reduce((n, f) => n + f.file.size, 0) / total, which = loads.length > 1 ? ` part ${i + 1} of ${loads.length}` : "";
+      const at = (part, step) => progress(before + share * part, step);
+      if (load.alone) {
+        const [{ path, file }] = load.files, steps = path.split("/");
+        let folder = t.settle();
+        for (const step of [top, ...steps.slice(0, -1)]) folder = (await post("/folders", { parent_id: folder, name: step, exist_ok: true })).id;
+        await upload(file, { parent_id: folder, name: steps.at(-1), modified_at: Math.max(0, file.lastModified / 1000) }, (p) => at(p, `Uploading${which}`), signal);
+      } else {
+        const zip = await zipFolder(load.files, load.folders, (p) => at(p * 0.15, `Packing${which}`), signal);
+        await upload(zip, { parent_id: t.target, name: top, unpack: true }, (p) => at(0.15 + p * 0.65, p < 1 ? `Uploading${which}` : "Checking on the server"), signal, t.settle,
+          (n, count) => at(0.8 + (0.19 * n) / count, `Unpacking on the server, ${n.toLocaleString("en")} of ${count.toLocaleString("en")}`));
+      }
+      before += share;
     }
   });
 }

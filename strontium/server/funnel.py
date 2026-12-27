@@ -7,6 +7,7 @@ that arrives there is known to come from outside, whatever its headers say.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -56,6 +57,7 @@ EXTRA_PATHS = [
     r"C:\Program Files\Tailscale", r"C:\Program Files (x86)\cloudflared", r"C:\Program Files\cloudflared",
     "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin", "/Applications/Tailscale.app/Contents/MacOS",
 ]  # fmt: skip
+log = logging.getLogger("strontium")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -81,6 +83,7 @@ class Funnel:
         self._lock = threading.RLock()
         self._run = 0  # goes up on every start and stop, so old watcher threads know to quit
         self._undo: list[str] | None = None
+        self._starting: threading.Thread | None = None  # Tailscale, while it is being asked
 
     @property
     def config(self) -> dict:
@@ -126,15 +129,19 @@ class Funnel:
     def start(self) -> None:
         with self._lock:
             config = self.config
-            if config["access"] == "home":
-                self.state, self.message, self.url = "off", "", None
-                return
             self._run += 1
-            self.state, self.message, self.url = "starting", "", None
-            threading.Thread(target=self._work, args=(config, self._run), daemon=True).start()
+            on = config["access"] != "home"
+            self.state, self.message, self.url = "starting" if on else "off", "", None
+            if on or self.db.get_setting("funnel_undo"):
+                worker = threading.Thread(target=self._work, args=(config, self._run), daemon=True)
+                if config["provider"] == "tailscale":
+                    self._starting = worker
+                worker.start()
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = False) -> None:
+        """Tailscale goes on by itself, so it has to be told. wait: also for a start that is still on its way."""
         with self._lock:
+            was_on = self.state == "on"
             self._run += 1
             process, self._process = self._process, None
             undo, self._undo = self._undo, None
@@ -146,14 +153,29 @@ class Funnel:
             except subprocess.TimeoutExpired:
                 process.kill()
         if undo:
-            self._quick(undo)
+            self._turn_off(undo)
+        if wait and self._starting:
+            self._starting.join(60)  # it notices that it isn't wanted any more, and turns itself off
+        if was_on:
+            log.info("Funnel is off.")
+
+    def _turn_off(self, undo: list[str]) -> None:
+        code, out = self._quick(undo)
+        if code and "not exist" not in out:
+            log.warning("Tailscale couldn't turn the tunnel off, so it is tried again at the next start. %s", out.strip()[-300:])
+        else:
+            self.db.set_setting("funnel_undo", None)
 
     # ---- the rest runs in a watcher thread ----------------------------------
 
     def _set(self, run: int, state: str, message: str = "", url: str | None = None) -> None:
         with self._lock:
-            if run == self._run:
-                self.state, self.message, self.url = state, message, url
+            if run != self._run:
+                return
+            new = (state, url) != (self.state, self.url)
+            self.state, self.message, self.url = state, message, url
+        if new:
+            log.info("Funnel is on: %s", url) if state == "on" else log.info("Funnel isn't working: %s", message)
 
     def _quick(self, command: list[str], timeout: float = 20) -> tuple[int, str]:
         try:
@@ -170,6 +192,11 @@ class Funnel:
 
     def _work(self, config: dict, run: int) -> None:
         provider = config["provider"]
+        left = self.db.get_setting("funnel_undo")  # the program was stopped by force, so the tunnel is still there
+        if left:
+            self._turn_off(left)
+        if config["access"] == "home":
+            return
         if provider == "custom":
             self._set(run, "on", url=config["url"])
             return
@@ -207,8 +234,9 @@ class Funnel:
             return
         flags = ["--yes", f"--https={port}"]
         target = f"http://127.0.0.1:{self.port}"
-        code, out = self._quick([program, verb, "--bg", *flags, target], timeout=40)
         undo = [program, verb, *flags, "off"]
+        self.db.set_setting("funnel_undo", undo)
+        code, out = self._quick([program, verb, "--bg", *flags, target], timeout=40)
         if code:
             link = re.search(r"https://login\.tailscale\.com/\S+", out)
             hint = f"Turn it on for your Tailscale network first: {link[0]}" if link else out.strip()[-300:]
@@ -221,7 +249,7 @@ class Funnel:
         if current:
             self._set(run, "on", url=f"https://{host}" + ("" if port == 443 else f":{port}"))
         else:
-            self._quick(undo)
+            self._turn_off(undo)
 
     def _free_tailscale_port(self, program: str) -> int | None:
         """Don't take over a port the owner already uses for something else."""

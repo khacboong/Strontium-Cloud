@@ -16,6 +16,7 @@ from .context import Cloud, User, client_ip, cloud_of, current_user, need_open, 
 from .db import new_id, now
 from .files import ROLES, CloudError, not_found
 from .routes_files import one, preview_response, serve, thumb_response, zip_response
+from .routes_people import find_person
 
 router = APIRouter(prefix="/api")
 Role = Literal["viewer", "commenter", "editor"]
@@ -33,12 +34,13 @@ def sharing(node_id: str, request: Request, me: User = Depends(current_user)) ->
     chain = [n["id"] for n in cloud.files.path_to(me.id, node_id)]
     marks = ",".join("?" * len(chain))
     shares = cloud.db.all(
-        f"""SELECT s.id, s.node_id, s.role, s.user_id, s.group_id, s.key_id, u.display_name, u.username,
-                   g.name AS group_name, n.name AS node_name, k.expires_at
+        f"""SELECT s.id, s.node_id, s.role, s.user_id, s.group_id, s.key_id, u.display_name,
+                   g.name AS group_name, n.name AS node_name, k.expires_at,
+                   s.user_id IN (SELECT other_id FROM contacts WHERE user_id=? AND kind='blocked') AS blocked
             FROM shares s JOIN nodes n ON n.id=s.node_id LEFT JOIN users u ON u.id=s.user_id
             LEFT JOIN groups g ON g.id=s.group_id LEFT JOIN share_keys k ON k.id=s.key_id
             WHERE s.node_id IN ({marks}) ORDER BY s.created_at""",
-        *chain,
+        me.id, *chain,
     )
     drive = cloud.db.one("SELECT * FROM drives WHERE id=?", node["drive_id"])
     owner = cloud.db.one("SELECT display_name FROM users WHERE id=?", drive["owner_id"])
@@ -47,7 +49,7 @@ def sharing(node_id: str, request: Request, me: User = Depends(current_user)) ->
         "owner": owner["display_name"] if owner else f"Members of {drive['name']}",
         "shares": [
             {"id": s["id"], "role": s["role"], "kind": "group" if s["group_id"] else "user",
-             "name": s["group_name"] or s["display_name"], "username": s["username"], "via_key": s["key_id"] is not None,
+             "name": s["group_name"] or s["display_name"], "blocked": bool(s["blocked"]), "via_key": s["key_id"] is not None,
              "expires_at": s["expires_at"], "inherited_from": None if s["node_id"] == node_id else s["node_name"]}
             for s in shares
         ],
@@ -61,29 +63,36 @@ def sharing(node_id: str, request: Request, me: User = Depends(current_user)) ->
     }  # fmt: skip
 
 
+def find_group(cloud: Cloud, me: User, name: str) -> str:
+    key = f"name {me.id}"
+    cloud.throttle_check(key)
+    found = cloud.db.one("SELECT id FROM groups WHERE name=?", name.strip())
+    if found is None:
+        cloud.throttle.fail(key)
+        raise CloudError(404, "There is no group with that name. Check the spelling.", "no_group")
+    return found["id"]
+
+
 @router.post("/nodes/{node_id}/shares")
 def share(
-    node_id: str, request: Request, role: Role = Body(embed=True), user_id: str | None = Body(None, embed=True),
-    group_id: str | None = Body(None, embed=True), me: User = Depends(current_user),
+    node_id: str, request: Request, role: Role = Body(embed=True), username: str = Body("", embed=True, max_length=100),
+    group: str = Body("", embed=True, max_length=100), me: User = Depends(current_user),
 ) -> dict:  # fmt: skip
     cloud = cloud_of(request)
     node = cloud.files.need(me.id, node_id, "manager")
     if node["parent_id"] is None:
         raise CloudError(400, "Share a folder inside the drive, or add people as members of a shared drive.", "is_root")
-    if (user_id is None) == (group_id is None):
-        raise CloudError(400, "Choose a person or a group.", "bad_share")
+    if bool(username.strip()) == bool(group.strip()):
+        raise CloudError(400, "Enter a username or the name of a group.", "bad_share")
+    user_id = find_person(cloud, me, username) if username.strip() else None
+    group_id = None if user_id else find_group(cloud, me, group)
     if user_id == me.id:
         raise CloudError(400, "You already have access.", "own_account")
     with cloud.db.tx() as c:
         c.execute(
             "DELETE FROM shares WHERE node_id=? AND key_id IS NULL AND (user_id=? OR group_id=?)", (node_id, user_id, group_id)
         )
-        try:
-            c.execute(
-                "INSERT INTO shares VALUES (?,?,?,?,NULL,?,?,?)", (new_id(), node_id, user_id, group_id, role, me.id, now())
-            )
-        except sqlite3.IntegrityError as e:
-            raise not_found() from e
+        c.execute("INSERT INTO shares VALUES (?,?,?,?,NULL,?,?,?)", (new_id(), node_id, user_id, group_id, role, me.id, now()))
         touch(cloud, node)
         cloud.files.log(node_id, me.id, "shared")
     return {"ok": True}
@@ -101,6 +110,7 @@ def unshare(share_id: str, request: Request, me: User = Depends(current_user)) -
     with cloud.db.tx() as c:
         c.execute("DELETE FROM shares WHERE id=?", (share_id,))
         touch(cloud, cloud.db.one("SELECT * FROM nodes WHERE id=?", row["node_id"]))
+    cloud.live.access_changed()
     return {"ok": True}
 
 
@@ -141,7 +151,17 @@ def cancel_key(key_id: str, request: Request, me: User = Depends(current_user)) 
     with cloud.db.tx() as c:
         c.execute("DELETE FROM share_keys WHERE id=?", (key_id,))
         touch(cloud, node)
+    cloud.live.access_changed()
     return {"ok": True}
+
+
+def blocked(cloud: Cloud, user_id: str, key: sqlite3.Row) -> bool:
+    """Whether one of the two blocked the other: this person, and who made the key or owns the drive."""
+    return cloud.db.one(
+        """SELECT 1 FROM contacts c, nodes n JOIN drives d ON d.id=n.drive_id WHERE n.id=? AND c.kind='blocked'
+             AND ((c.user_id=? AND c.other_id IN (?, d.owner_id)) OR (c.other_id=? AND c.user_id IN (?, d.owner_id)))""",
+        key["node_id"], user_id, key["created_by"], user_id, key["created_by"],
+    ) is not None  # fmt: skip
 
 
 @router.post("/keys/redeem")
@@ -153,7 +173,7 @@ def redeem_key(request: Request, code: str = Body(embed=True, max_length=60), me
         key = cloud.db.one(
             "SELECT * FROM share_keys WHERE code=? AND (expires_at IS NULL OR expires_at>?)", security.clean_code(code), now()
         )
-        if key is None:
+        if key is None or blocked(cloud, me.id, key):
             cloud.throttle.fail(throttle_key)
             raise bad
         if cloud.files.access(me.id, key["node_id"])[1]:

@@ -2,6 +2,7 @@
 
 start.sh and start.bat find a Python that is new enough and run this file with it.
 Everything that is printed is also saved in logs/strontium.log, without passwords and codes.
+While the cloud runs, the terminal takes commands such as stop, build and port. help lists them.
 """
 
 from __future__ import annotations
@@ -12,20 +13,33 @@ import os
 import platform
 import re
 import signal
+import socket
 import subprocess
 import sys
 import sysconfig
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHOICE = HERE / ".python-choice.json"  # which Python was picked, and what is installed in it
+SETTINGS = HERE / ".start-settings.json"  # the port
 LOG = HERE / "logs" / "strontium.log"
 LOG_LIMIT = 2_000_000
 NEEDS = {"app": "PyInstaller", "client": "PySide6", "server": "fastapi", "build": "PyInstaller"}  # what shows that the packages are there
 EXTRAS = {"app": "[desktop,build]", "client": "[desktop]", "server": "", "build": "[desktop,build]"}
+ONCE = {"--reset-owner", "--move-data", "--use-data", "--version", "--help", "-h"}  # these do one thing and end
+PROMPT = "> "
+HELP = """Commands:
+  status         whether the cloud is running, and its addresses
+  open           open the cloud in your browser
+  port           show the port, or change it: port 9000
+  build          make the client app for other people, with the same options as ./start.sh build
+  restart        stop the cloud and start it again
+  stop           stop the cloud and its Funnel, and end this program"""
 SECRETS = [
+    (re.compile(r"(Funnel is on: )\S+"), r"\1(hidden)"),
     (re.compile(r"#(join|pair|key)=[^\s\"'<>]+"), r"#\1=(hidden)"),
     (re.compile(r"/s/[\w-]{10,}"), "/s/(hidden)"),
     (re.compile(r"\b[A-Z2-9]{4}(-[A-Z2-9]{4})+\b"), "(hidden code)"),  # setup codes, invites, keys
@@ -48,8 +62,11 @@ def save(text: str) -> None:
 
 
 def say(text: str) -> None:
-    print(text, flush=True)
     save(text)
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass  # the terminal was closed
 
 
 def stop(text: str) -> None:
@@ -67,32 +84,189 @@ def open_log(args: list[str]) -> None:
     save(f"{platform.platform()}, Python {sys.version.split()[0]} at {sys.executable}")
 
 
-def run(command: list[str], **env: str) -> int:
-    """Run a program. What it prints goes to the terminal and to the log."""
+def run(command: list[str], console: Console | None = None, **env: str) -> int:
+    """Run a program. What it prints goes to the terminal and to the log. With a console, the person can type meanwhile."""
+    # On Windows, closing the terminal would stop every program in it at once. This way the cloud isn't in it, and can end properly.
+    extra = {"stdin": subprocess.PIPE, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if console else {}
     process = subprocess.Popen(
         command, cwd=HERE, env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONFAULTHANDLER": "1", "PYTHONIOENCODING": "utf-8", **env},
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **extra,
     )  # fmt: skip
 
     def copy() -> None:
         for line in process.stdout:
             try:
-                print(line, end="", flush=True)
+                console.show(line) if console else print(line, end="", flush=True)
             except (OSError, ValueError):
                 pass  # the terminal was closed, but the log goes on
             save(line)
 
     reader = threading.Thread(target=copy, daemon=True)
     reader.start()
-    # Ctrl+C reaches the program too. Wait for it to finish properly instead of leaving first.
-    old = {s: signal.signal(s, lambda number, _: number == signal.SIGTERM and process.terminate()) for s in (signal.SIGINT, signal.SIGTERM)}
+
+    def leave(number: int, _) -> None:
+        # Ctrl+C reaches the program too. Wait for it to finish properly instead of leaving first.
+        if console:
+            console.end()
+        elif number != signal.SIGINT:
+            process.terminate()
+
+    numbers = [signal.SIGINT, signal.SIGTERM]
+    if console and hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        numbers.append(signal.SIGHUP)
+    if threading.current_thread() is not threading.main_thread():
+        numbers = []  # the build command. The main thread looks after the signals.
+    old = {s: signal.signal(s, leave) for s in numbers}
     try:
-        code = process.wait()
+        if console:
+            console.process = process
+            console.start()
+        while True:
+            try:
+                code = process.wait(0.5)  # Windows only notices Ctrl+C in between
+                break
+            except subprocess.TimeoutExpired:
+                pass
     finally:
         for number, handler in old.items():
             signal.signal(number, handler)
     reader.join(3)  # a browser that the app opened may keep the pipe open, so don't wait for that
     return code
+
+
+class Console:
+    """Takes commands in the terminal while the cloud runs."""
+
+    def __init__(self, python: Path, done: dict, args: list[str]):
+        self.python, self.done, self.args = python, done, args
+        self.process: subprocess.Popen | None = None
+        self.asking = False  # the prompt is on the screen
+        self.again = False
+        self.began = time.monotonic()
+        self.funnel = ""
+        self.screen = threading.Lock()
+
+    def start(self) -> None:
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def show(self, line: str) -> None:
+        """Print a line of the cloud above the prompt."""
+        found = re.search(r"Funnel (is|isn't) .*", line)
+        if found:
+            self.funnel = found[0]
+        with self.screen:
+            print(f"\r  \r{line}{PROMPT}" if self.asking else line, end="", flush=True)
+
+    def end(self) -> None:
+        """The cloud notices that its input was closed, and stops properly on every system."""
+        try:
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def read(self) -> None:
+        while True:
+            self.asking = True
+            try:
+                line = input(PROMPT).strip()
+            except (EOFError, KeyboardInterrupt, OSError, ValueError):
+                self.asking = False
+                return
+            self.asking = False
+            if not line:
+                continue
+            save(PROMPT + line)
+            word, *rest = line.split()
+            command = {"exit": "stop", "quit": "stop", "?": "help"}.get(word.lower(), word.lower())
+            try:
+                if command not in ("help", "status", "open", "port", "build", "restart", "stop"):
+                    say(f"There is no command “{word}”. Type help to see them all.")
+                elif getattr(self, f"do_{command}")(rest):
+                    return
+            except SystemExit as e:  # stop() has saved the reason, and only the command ends
+                if e.code:
+                    print(e.code, flush=True)
+            except Exception as e:
+                say(f"That didn't work: {e}")
+
+    # ---- the commands. True: the cloud is ending, so no more questions ------------
+
+    def do_help(self, _) -> None:
+        say(HELP)
+
+    def do_status(self, _) -> None:
+        port = port_of(self.args)
+        try:
+            socket.create_connection(("localhost", port), 2).close()
+            minutes = int(time.monotonic() - self.began) // 60
+            say(f"Your cloud is running, for {minutes // 60} h {minutes % 60} min.\n  http://localhost:{port}")
+        except OSError:
+            say(f"Your cloud doesn't answer on port {port}. The lines above may say why.")
+        say(f"  {self.funnel or 'Funnel is off.'}")
+
+    def do_open(self, _) -> None:
+        webbrowser.open(f"http://localhost:{port_of(self.args)}")
+
+    def do_port(self, rest: list[str]) -> bool:
+        now = port_of(self.args)
+        if not rest:
+            say(f"The port is {now}. To change it, type for example: port {now + 10}")
+            return False
+        if "--port" in " ".join(self.args) or os.environ.get("STRONTIUM_PORT"):
+            say("The port was given when this was started. Start it again without that to change it here.")
+            return False
+        new = int(rest[0]) if rest[0].isascii() and rest[0].isdigit() else 0
+        if not 1024 <= new <= 65534:
+            say("Type a number from 1024 to 65534.")
+        elif new == now:
+            say(f"The port is already {now}.")
+        elif not (is_free(new) and (is_free(new + 1) or new + 1 == now)):
+            say(f"Another program uses port {new} or {new + 1}. Your cloud needs both. Try another number.")
+        else:
+            say(f"The address becomes http://localhost:{new}, and the same port in your home network. A Funnel keeps its address.")
+            say("Apps and bookmarks with the old port stop working until people enter the new one, or get an app that you build again.")
+            if ask("Change the port and restart the cloud?", False):
+                SETTINGS.write_text(json.dumps({"port": new}), "utf-8")
+                return self.do_restart(rest)
+        return False
+
+    def do_build(self, rest: list[str]) -> None:
+        install(self.python, "build", self.done)
+        code = run([str(self.python), "build_client.py", *rest], STRONTIUM_PORT=str(port_of(self.args)))
+        say("The build is finished." if code == 0 else "The build didn't finish. The lines above say why.")
+
+    def do_restart(self, _) -> bool:
+        self.again = True
+        say("Restarting")
+        self.end()
+        return True
+
+    def do_stop(self, _) -> bool:
+        say("Stopping")
+        self.end()
+        return True
+
+
+def port_of(args: list[str]) -> int:
+    """What was given at the start, or was chosen with the port command."""
+    given = re.search(r"--port[= ](\d+)", " ".join(args))
+    if given:
+        return int(given[1])
+    try:
+        return int(os.environ.get("STRONTIUM_PORT") or json.loads(SETTINGS.read_text("utf-8"))["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 8765
+
+
+def is_free(port: int) -> bool:
+    with socket.socket() as s:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
 
 
 def python_in(env: Path) -> Path:
@@ -183,15 +357,26 @@ def main(args: list[str]) -> int:
     install(python, mode, done)
 
     if mode == "build":
-        return run([str(python), "build_client.py", *args])
+        return run([str(python), "build_client.py", *args], STRONTIUM_PORT=str(port_of([])))
     if mode == "client":
         args = ["--client", *args]
     say(f"Starting Strontium Cloud. What it prints is also saved in {LOG.relative_to(HERE)}")
-    if mode != "server" and os.name == "nt":  # without a console window that has to stay open
+    if mode != "server" and os.name == "nt" and "--hidden" in args:  # as when Windows starts, so without a window
         with LOG.open("ab") as log:
-            subprocess.Popen([str(python.with_name("pythonw.exe")), "-m", "strontium", *args], cwd=HERE, stdout=log, stderr=log)
+            env = {**os.environ, "STRONTIUM_PORT": str(port_of(args))}
+            subprocess.Popen([str(python.with_name("pythonw.exe")), "-m", "strontium", *args], cwd=HERE, env=env, stdout=log, stderr=log)
         return 0
-    code = run([str(python), "-m", "strontium.server" if mode == "server" else "strontium", *args])
+    talks = mode != "client" and sys.stdin and sys.stdin.isatty() and not ONCE & {a.split("=")[0] for a in args}
+    while True:
+        port = port_of(args)
+        ports = ["--port", str(port), "--funnel-port", str(port + 1)] if mode == "server" and "--port" not in " ".join(args) else []
+        command = [str(python), "-m", "strontium.server" if mode == "server" else "strontium", *ports, *args]
+        console = Console(python, done, args) if talks else None
+        if console:
+            say("Type help to see what you can do here, or stop to stop the cloud.")
+        code = run(command + ["--follow-stdin"] * bool(console), console, STRONTIUM_PORT=str(port))
+        if not (console and console.again):
+            break
     if code < 0:
         say(f"Strontium Cloud stopped because of a crash ({signal.Signals(-code).name}).")
         return 1
@@ -200,7 +385,11 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if stream:
+            stream.reconfigure(errors="replace")  # an older Windows terminal can't show every letter
     try:
-        sys.exit(main(sys.argv[1:]))
+        code = main(sys.argv[1:])
+        os._exit(code)  # the console may still wait for a line, and Python would wait for that
     except (KeyboardInterrupt, EOFError):
         stop("\nStopped.")

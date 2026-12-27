@@ -2,8 +2,11 @@
 
 import importlib.util
 import json
+import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +31,7 @@ def start(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
     start.ran = []
 
-    def call(command, **_):
+    def call(command, console=None, **_):
         start.ran.append(command)
         if "venv" in command:
             start.python_in(Path(command[-1])).parent.mkdir(parents=True)
@@ -53,7 +56,7 @@ def test_yes_creates_a_new_one_and_is_remembered(start, tmp_path):
     assert "venv" in start.ran[0] and "pip" in start.ran[1] and start.ran[1][-1].endswith("[desktop,build]")
     start.ran.clear()
     start.main([])  # doesn't ask or install again
-    assert len(start.ran) == 1 and "strontium" in start.ran[0]
+    assert len(start.ran) == 1 and "strontium" in start.ran[0] and start.ran[0][-1] == "--follow-stdin"
     (tmp_path / "pyproject.toml").write_text("two")
     start.main([])  # an update installs again, still without asking
     assert "pip" in start.ran[1]
@@ -77,7 +80,7 @@ def test_an_older_installation_gets_the_build_tool(start, monkeypatch):
     assert "pip" in start.ran[0] and "strontium" in start.ran[1]
     # Without internet, the cloud still starts.
     ran = start.run
-    monkeypatch.setattr(start, "run", lambda command, **env: ran(command, **env) or int("pip" in command))
+    monkeypatch.setattr(start, "run", lambda command, console=None, **env: ran(command, **env) or int("pip" in command))
     start.ran.clear()
     start.main([])
     assert "pip" in start.ran[0] and "strontium" in start.ran[1]
@@ -103,7 +106,9 @@ def test_no_uses_the_old_one(start, tmp_path):
     start.main(["server", "--port", "9000"])
     assert picked(start) == Path(sys.executable)
     assert not (tmp_path / ".venv").exists()
-    assert start.ran[-1][-3:] == ["strontium.server", "--port", "9000"]
+    assert start.ran[-1][-4:] == ["strontium.server", "--port", "9000", "--follow-stdin"]
+    start.main(["server", "--reset-owner"])  # asks for a password itself, so it gets the terminal
+    assert start.ran[-1][-1] == "--reset-owner" and start.ran[-1][3:5] == ["--port", "8765"]
 
 
 def test_an_existing_environment_is_never_replaced(start, tmp_path):
@@ -158,3 +163,88 @@ def test_client_and_build(start, mode, package, ends):
     start.answers = ["yes"]
     start.main([mode])
     assert start.ran[1][-1].endswith(package) and start.ran[-1][-len(ends) :] == ends
+
+
+def test_the_port_can_change_while_it_runs(start, capsys, monkeypatch):
+    monkeypatch.delenv("STRONTIUM_PORT", raising=False)
+    monkeypatch.setattr(start, "SETTINGS", start.HERE / ".start-settings.json")
+    console = start.Console(Path(sys.executable), {}, [])
+    ended = []
+    monkeypatch.setattr(console, "end", lambda: ended.append(True))
+    monkeypatch.setattr(start, "is_free", lambda port: port != 7000)
+    start.answers = ["port", "port 80", "port 7000", "port 9000", "no", "what", "port 9000", "yes"]
+    console.read()
+    shown = capsys.readouterr().out
+    assert "The port is 8765" in shown and "from 1024" in shown and "uses port 7000" in shown and "no command “what”" in shown
+    assert ended == [True] and console.again and start.port_of([]) == 9000 and start.port_of(["--port=9100"]) == 9100
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a terminal of Unix")
+def test_commands_in_a_real_terminal(tmp_path):
+    """The server with a made-up Tailscale, which goes on by itself like the real one."""
+    import pty
+
+    from conftest import free_port
+
+    from strontium.server.db import Database
+
+    tools, project, data, calls = tmp_path / "tools", tmp_path / "project", tmp_path / "data", tmp_path / "calls"
+    for folder in (tools, project, data):
+        folder.mkdir()
+    fake = tools / "tailscale"
+    fake.write_text(f"""#!/bin/sh
+echo "$@" >> {calls}
+if [ "$1" = status ]; then echo '{{"BackendState": "Running", "Self": {{"DNSName": "mac.example.ts.net."}}}}'; fi
+if [ "$2" = status ]; then echo '{{}}'; fi
+""")
+    fake.chmod(0o755)
+    (project / "start.py").write_bytes((ROOT / "start.py").read_bytes())
+    (project / "pyproject.toml").write_text("one")
+    done = {"server": start_hash(project)}
+    (project / ".python-choice.json").write_text(json.dumps({"python": sys.executable, "installed": done}))
+    db = Database(data / "strontium.db")
+    db.set_setting("funnel", {"provider": "tailscale", "access": "anyone", "url": "", "token": ""})
+    db.close()
+
+    port = free_port()
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(ROOT), "STRONTIUM_HOME": str(tmp_path / "home")}
+    ours, theirs = pty.openpty()
+    process = subprocess.Popen(
+        [sys.executable, "start.py", "server", "--host", "127.0.0.1", "--data", str(data), "--port", str(port), "--funnel-port", str(free_port())],
+        cwd=project, env=env, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+    )  # fmt: skip
+    os.close(theirs)
+    seen = ""
+
+    def until(pattern):
+        nonlocal seen
+        end = time.monotonic() + 30
+        while not (found := re.search(pattern, seen, re.S)):
+            assert time.monotonic() < end, seen
+            try:
+                seen += os.read(ours, 10000).decode()
+            except OSError:  # the other side is closed
+                raise AssertionError(seen) from None
+        seen = seen[found.end() :]
+
+    try:
+        until("Funnel is on: https://mac.example.ts.net")
+        os.write(ours, b"status\n")
+        until(f"Your cloud is running.*localhost:{port}.*Funnel is on")
+        os.write(ours, b"restart\n")
+        until("Restarting.*Funnel is off.*Funnel is on")
+        os.write(ours, b"stop\n")
+        until("Stopping.*Funnel is off.*Strontium Cloud stopped")
+        assert process.wait(15) == 0
+    finally:
+        process.kill()
+        os.close(ours)
+    asked = calls.read_text().splitlines()
+    assert sum(" --bg " in a for a in asked) == sum(a.endswith(" off") for a in asked) == 2 and asked[-1].endswith(" off")
+    assert "mac.example" not in (project / "logs" / "strontium.log").read_text("utf-8")
+
+
+def start_hash(project):
+    import hashlib
+
+    return hashlib.sha256((project / "pyproject.toml").read_bytes()).hexdigest()

@@ -15,7 +15,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import dav, routes_accounts, routes_apps, routes_files, routes_login, routes_sharing, routes_storage
+from . import (
+    dav,
+    routes_accounts,
+    routes_apps,
+    routes_files,
+    routes_login,
+    routes_people,
+    routes_sharing,
+    routes_storage,
+)
 from .context import Cloud
 from .files import CloudError
 
@@ -47,7 +56,7 @@ def create_app(cloud: Cloud) -> FastAPI:
         with contextlib.suppress(asyncio.CancelledError):
             await task  # housekeeping may be in the middle of something
         await cloud.live.save_all()
-        await run_in_threadpool(cloud.funnel.stop)
+        await run_in_threadpool(cloud.funnel.stop, True)
 
     app = FastAPI(title="Strontium Cloud", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.cloud = cloud
@@ -62,7 +71,7 @@ def create_app(cloud: Cloud) -> FastAPI:
         field = str(first["loc"][-1]) if first["loc"] else "request"
         return JSONResponse({"message": f"{field}: {first['msg']}", "code": "bad_request"}, 400)
 
-    for module in (routes_accounts, routes_apps, routes_files, routes_login, routes_sharing, routes_storage, dav):
+    for module in (routes_accounts, routes_apps, routes_files, routes_login, routes_people, routes_sharing, routes_storage, dav):
         app.include_router(module.router)
 
     @app.get("/")

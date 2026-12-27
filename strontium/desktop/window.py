@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QPoint, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -77,6 +77,11 @@ def drop_menu(parent: QWidget, items: list, at: QPoint) -> None:
             action = menu.addAction(theme.icon(item[0], "muted") if item[0] else QIcon(), item[1])
             action.triggered.connect(lambda _=False, do=item[2]: do())
     menu.popup(at)
+
+
+def downloads_folder() -> Path:
+    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation))
+    return folder if folder.is_dir() else Path.home()
 
 
 class Window(QMainWindow):
@@ -310,6 +315,8 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.transfers = Transfers(self.root, self.client)
         self.transfers.finished.connect(self.refresh)
+        self.transfers.toast = self.toast
+        self.transfers.pick_folder = lambda done: dialogs.folder_dialog(self, self.client, "Upload to another folder", "Use this folder", self.drives, lambda i, _: done(i))
         self.transfers.moved.connect(self._place_dock)
         self.toast_box: QFrame | None = None
 
@@ -658,6 +665,11 @@ class Window(QMainWindow):
 
         run(self, work, done, failed)
 
+    def block(self, n: dict) -> None:
+        text = "You two can't share with each other any more, and what you already shared is hidden on both sides. No files are deleted. You can undo this under Settings > Sharing."
+        work = lambda: self.client.post("/me/contacts", kind="blocked", node_id=n["id"])  # noqa: E731
+        confirm(self, f"Block {n['shared_by']}?", text, "Block", lambda: self.change(work, f"{n['shared_by']} is blocked"))
+
     def _actions(self, some: list[dict]) -> list:
         n, single, client = some[0], len(some) == 1, self.client
         ids = [x["id"] for x in some]
@@ -676,6 +688,7 @@ class Window(QMainWindow):
             ("folder" if n["kind"] == "folder" else "file", "Open", lambda: self.open(n)) if single else None,
             ("share", "Share", lambda: self.share(n)) if single and can(n, "manager") and n["parent_id"] else None,
             ("download", "Download", lambda: self.download(some)),
+            ("folder", "Download as…", lambda: self.download(some, ask=True)),
             "-",
             ("edit", "Rename", lambda: self.rename(n)) if single and edit else None,
             ("move", "Move", lambda: dialogs.move_dialog(self, client, some, self.drives, lambda i, name: self.move(some, i, name))) if edit else None,
@@ -685,6 +698,7 @@ class Window(QMainWindow):
             ("folder", "Show in folder", lambda: self.go(n["parent_id"])) if single and self.page != "folder" and n["parent_id"] else None,
             "-",
             ("trash", "Move to trash", lambda: self.trash(ids)) if edit else None,
+            ("lock", f"Block {n['shared_by']}", lambda: self.block(n)) if single and self.page == "shared" and n.get("shared_by") else None,
         ]  # fmt: skip
 
     def _context(self, view, at: QPoint) -> None:
@@ -800,23 +814,23 @@ class Window(QMainWindow):
         for path in paths:
             self.transfers.upload(path, parent)
 
-    def download(self, nodes: list[dict]) -> None:
+    def download(self, nodes: list[dict], ask: bool = False) -> None:
+        """To the Downloads folder, or where the person says."""
         single = nodes[0]["name"] if len(nodes) == 1 else "Strontium Cloud"
         name = single if len(nodes) == 1 and nodes[0]["kind"] == "file" else f"{single}.zip"
-        path = self._save_as(name)
+        path = self._save_as(name) if ask else downloads_folder() / name
         if path:
-            self.transfers.download(nodes, path)
+            self.transfers.download(nodes, path, keep=not ask)
 
     def download_version(self, node: dict, version: dict) -> None:
         stem, dot, ext = node["name"].rpartition(".")
         path = self._save_as(f"{stem} (version {version['number']}).{ext}" if dot else f"{node['name']} (version {version['number']})")
         if path:
             url = f"/nodes/{node['id']}/content"
-            self.transfers.add(path.name, lambda t: self.client.download(url, path, version=version["number"], progress=t.progress, cancel=t.cancel), False, path)
+            self.transfers.fetch(url, path, version=version["number"])
 
     def _save_as(self, name: str) -> Path | None:
-        folder = Path.home() / "Downloads"
-        path, _ = QFileDialog.getSaveFileName(self, "Save as", str((folder if folder.is_dir() else Path.home()) / name))
+        path, _ = QFileDialog.getSaveFileName(self, "Save as", str(downloads_folder() / name))
         return Path(path) if path else None
 
     # ---- opening ------------------------------------------------------------------

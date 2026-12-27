@@ -115,8 +115,9 @@ class Desktop(QObject):
     def use_server(self, found: dict, what: str = "", code: str = "") -> None:
         """Remember this server. The account and the synced folder of another one don't belong to it."""
         if (found["url"], found["cert"]) != (self.config["home_url"], self.config["cert"]):
-            # The home computer's own server may get a new certificate, but it stays the same cloud.
-            if self.config.mode != "home" or found["url"] != self.config["home_url"]:
+            # The home computer's own server may get a new certificate or another port, but it stays the same cloud.
+            same = found["url"] == self.config["home_url"] or (found["cert"] and found["cert"] == self.config["cert"])
+            if self.config.mode != "home" or not same:
                 self.config.forget_account()
             self.config.set(home_url=found["url"], cert=found["cert"])
         self.enter(what, code)
@@ -399,6 +400,7 @@ def main(server: dict | None = None) -> int:
     parser.add_argument("link", nargs="?", default="", help="an invite link")
     if server is None:
         parser.add_argument("--client", action="store_true", help="don't run a server here, but connect to one")
+        parser.add_argument("--follow-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--hidden", action="store_true", help="start in the tray, for example when you sign in to the computer")
     parser.add_argument("--version", action="version", version=strontium.__version__)
     parser.add_argument("--self-test", default="", metavar="FILE", help=argparse.SUPPRESS)
@@ -427,15 +429,22 @@ def main(server: dict | None = None) -> int:
         return 0
     listener = only_one(name)
     if listener is None:
+        log.info("Strontium Cloud is already running, so its window was opened.")
         return 0
     desktop = Desktop(app, args.link, args.hidden, server)
     sys.excepthook = desktop.crashed
     listener.newConnection.connect(lambda: (listener.nextPendingConnection().deleteLater(), desktop.show()))
     # Python only notices Ctrl+C while it runs, so give it a moment now and then.
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signals.append(signal.SIGHUP)  # the terminal window was closed
+    for sig in signals:
         signal.signal(sig, lambda *_: desktop.really_quit())
+    left = threading.Event()
+    if getattr(args, "follow_stdin", False):  # the start script closes it for its stop command, or when it goes away
+        threading.Thread(target=lambda: (sys.stdin.buffer.read(), left.set()), daemon=True).start()
     tick = QTimer(interval=300)
-    tick.timeout.connect(lambda: None)
+    tick.timeout.connect(lambda: desktop.really_quit() if left.is_set() and not desktop.quitting else None)
     tick.start()
     QTimer.singleShot(0, desktop, desktop.start)
     code = app.exec()

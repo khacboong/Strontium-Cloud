@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLabel,
     QLineEdit,
     QRadioButton,
+    QTreeWidget,
 )
 
 from strontium.client.api import CloudClient  # noqa: E402
@@ -405,9 +406,10 @@ def test_folder_goes_up_and_comes_back(window, tmp_path):
     big = tmp_path / "big.bin"
     big.write_bytes(os.urandom(20_000_000))
     window.dropped([], [album, big], {})
+    sent = list(window.transfers.items)
     wait(lambda: len(names(window)) == 2)
     assert names(window) == ["Album", "big.bin"]
-    assert [t.state for t in window.transfers.items] == ["done", "done"]
+    assert [t.state for t in sent] == ["done", "done"]
     assert len(window.client.get(f"/nodes/{window.model.nodes[0]['id']}/tree")) >= 32
 
     target = tmp_path / "back.bin"
@@ -434,12 +436,13 @@ def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
     time.sleep(0.4)
     assert t.done == done < t.total == 150_000_000 and window.transfers.busy
     wait(lambda: line.values["Downloaded"].full.endswith(f"of 150 MB ({done * 100 // t.total}%)"))
-    assert line.values["Saved in"].full == str(tmp_path) and not target.exists()
+    assert line.values["Saves to"].full == str(target) and not target.exists()
     shown(line, QAbstractButton, "Resume")[0].click()
     shown(line, QAbstractButton, "Stop")[0].click()
-    wait(lambda: line.values["Status"].full == "Stopped")
+    wait(lambda: box.isHidden() and not box.items)  # it goes away at once
     assert not target.exists() and not list(tmp_path.glob(".strontium*"))
-    shown(line, QAbstractButton, "Try again")[0].click()
+    window.transfers.download(window.model.nodes, target)
+    line = box.rows[0]
     wait(lambda: line.values["Status"].full == "Done and checked", 30)
     assert target.stat().st_size == 150_000_000 and shown(line, QAbstractButton, "Open its folder")
     wait(lambda: box.isHidden() and not box.items)  # it closes by itself
@@ -449,6 +452,90 @@ def test_download_can_pause_resume_stop_and_try_again(window, tmp_path):
     end = time.monotonic() + 4
     wait(lambda: time.monotonic() > end)
     assert box.isVisible() and box.items, "an error stays until someone has seen it"
+
+
+def test_the_place_of_a_running_transfer_can_change(window, tmp_path, monkeypatch):
+    client, box, folder = window.client, window.transfers, window.folder
+    other = client.post("/folders", parent_id=folder["id"], name="Other")
+    source = tmp_path / "film.bin"
+    source.write_bytes(os.urandom(60_000_000))
+    album = tmp_path / "Album"
+    album.mkdir()
+    (album / "a.txt").write_text("a")
+
+    window.upload([source, album], folder["id"])
+    sent = list(box.items)
+    for t in box.items:
+        t.pause(True)
+    line = box.rows[0]
+    line.open_details(True)
+    wait(lambda: line.values["Goes to"].full.endswith(folder["name"]))
+    press(line, "Change")
+    pick = dialog()
+    tree = pick.findChild(QTreeWidget)
+    top = tree.topLevelItem(0)
+    top.setExpanded(True)
+    mine = wait(lambda: [top.child(i) for i in range(top.childCount()) if top.child(i).text(0) == folder["name"]])[0]
+    mine.setExpanded(True)
+    tree.setCurrentItem(wait(lambda: mine.childCount() and mine.child(0)))
+    press(pick, "Use this folder")
+    wait(lambda: line.values["Goes to"].full.endswith(f"{folder['name']} / Other"))
+    assert box.items[1].change_target(other["id"])
+    for t in box.items:
+        t.pause(False)
+    wait(lambda: not box.busy, 40)
+    assert [t.state for t in sent] == ["done", "done"] and not sent[0].change_target(folder["id"])
+    assert [n["name"] for n in client.get(f"/nodes/{folder['id']}/children")] == ["Other"]
+    found = {n["name"]: n for n in client.get(f"/nodes/{other['id']}/children")}
+    assert set(found) == {"Album", "film.bin"}
+
+    box._close()
+    (tmp_path / "New").mkdir()
+    target, moved = tmp_path / "back.bin", tmp_path / "New" / "again.bin"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(moved), ""))
+    box.download([found["film.bin"]], target)
+    line, t = box.rows[0], box.items[0]
+    wait(lambda: t.done)
+    press(line, "Pause")
+    assert len(list((tmp_path / "settings" / "unfinished").iterdir())) == 1
+    assert not list(tmp_path.glob("*back*")) and not list(tmp_path.glob(".strontium*"))
+    press(line, "Change")
+    assert line.values["Saves to"].full == str(moved)
+    press(line, "Resume")
+    wait(lambda: not box.busy, 30)
+    assert moved.read_bytes() == source.read_bytes() and not target.exists()
+    assert not list((tmp_path / "settings" / "unfinished").iterdir())
+
+
+def test_each_transfer_leaves_the_panel_by_itself(window, tmp_path):
+    files = [tmp_path / name for name in ("stopped.bin", "done.bin", "paused.bin")]
+    for file in files:
+        file.write_bytes(os.urandom(30_000_000))
+    box = window.transfers
+    window.upload(files, window.folder["id"])
+    stopped, done, paused = box.items
+    paused.pause(True)
+    stopped.stop()
+    wait(lambda: box.items == [paused] and done.state == "done" and box.isVisible() and "1 left" in box.title.text())
+    box.download([{"id": "gone", "kind": "file", "name": "x", "sha256": "0"}], tmp_path / "x")
+    paused.stop()
+    wait(lambda: len(box.items) == 1 and box.title.text() == "Not everything worked")  # what failed stays
+
+
+def test_a_finished_download_is_kept_when_its_disk_is_gone(window, tmp_path, monkeypatch):
+    source = tmp_path / "a.bin"
+    source.write_bytes(os.urandom(300_000))
+    node = window.client.upload(source, parent_id=window.folder["id"])
+    box, waiting = window.transfers, tmp_path / "settings" / "unfinished"
+    box.download([node], tmp_path / "Unplugged" / "a.bin")
+    line = box.rows[0]
+    wait(lambda: "may be unplugged" in line.text.text() and line.text.isVisible())
+    assert len(list(waiting.iterdir())) == 1
+    monkeypatch.setattr(window.client, "fetch", None)  # the second try must not download again
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(tmp_path / "b.bin"), ""))
+    press(line, "Change")
+    wait(lambda: not box.items)
+    assert (tmp_path / "b.bin").read_bytes() == source.read_bytes() and not list(waiting.iterdir())
 
 
 def drag(view, start, end, keys=Qt.KeyboardModifier.NoModifier):
@@ -496,9 +583,10 @@ def test_cancelled_upload_leaves_nothing(window, tmp_path):
     big = tmp_path / "big.bin"
     big.write_bytes(os.urandom(60_000_000))
     window.upload([big], window.folder["id"])
+    sent = window.transfers.items[0]
     window.transfers.stop_all()
-    wait(lambda: not window.transfers.busy)
-    assert window.transfers.items[0].message == "Stopped"
+    wait(lambda: not window.transfers.items and window.transfers.isHidden())
+    assert sent.stopped
     assert window.client.get(f"/nodes/{window.folder['id']}/children") == []
 
 
@@ -556,7 +644,7 @@ def test_settings_pages_and_colors(window):
     window.pages["settings"].click()
     for name, pane in window.settings.panes.items():
         window.section_buttons[name].click()
-        wait(lambda pane=pane: pane.column.count() > 1 and pane.isVisible())
+        wait(lambda pane=pane: pane.column.count() > 2 and pane.isVisible())
         assert not window.settings.error.isVisible(), name
     assert {"profile", "appearance", "storage", "address"} <= set(window.settings.panes)
     window.open_settings("profile")
@@ -623,6 +711,46 @@ def test_share_dialog_makes_a_key(window):
     box.close()
 
 
+def test_sharing_by_username_and_blocking(window):
+    client = window.client
+    name = f"p{time.time_ns()}"
+    other = CloudClient(client.home_url, client.cert)
+    other.token = other.post("/join", invite=client.post("/admin/invites")["code"], username=name, password=PASSWORD, display_name="Carol")["token"]
+    node = client.post("/folders", parent_id=window.folder["id"], name="Photos")
+    window.share(node)
+    box = dialog()
+    wait(lambda: shown(box, QAbstractButton, "Share"))
+    fill(box, exact_username="nobody.here")
+    press(box, "Share")
+    wait(lambda: box.error.isVisible())
+    assert "Nobody with that username" in box.error.text()
+    fill(box, exact_username=name)
+    press(box, "Share")
+    wait(lambda: shown(box, QLabel, "Carol"))
+    assert not box.error.isVisible() and [n["name"] for n in other.get("/shared")] == ["Photos"]
+    box.close()
+
+    window.open_settings("sharing")
+    page = window.settings
+    wait(lambda: shown(page, QAbstractButton, "Block"))
+    trust, block = (e for e in shown(page, QLineEdit) if e.accessibleName() == "Exact username")
+    block.setText(name)
+    press(page, "Block")
+    wait(lambda: shown(page, QAbstractButton, "Unblock"))
+    assert other.get("/shared") == []
+    press(page, "Unblock")
+    wait(lambda: other.get("/shared"))
+
+    theirs = other.post("/folders", parent_id=other.get("/me")["root_id"], name="From Carol")
+    other.post(f"/nodes/{theirs['id']}/shares", role="viewer", username="ada")
+    window.go("shared")
+    wait(lambda: "From Carol" in names(window))
+    window.block(next(n for n in window.model.nodes if n["name"] == "From Carol"))
+    press(dialog(), "Block")
+    wait(lambda: "From Carol" not in names(window))
+    assert [c["name"] for c in client.get("/me/sharing")["blocked"]] == ["Carol"]
+
+
 def test_sync_from_the_app(window, tmp_path):
     here = tmp_path / "Synced"
     here.mkdir()
@@ -682,3 +810,28 @@ def test_host_a_cloud_from_the_app(start, tmp_path, monkeypatch):
     desktop.close_window()
     desktop.host.stop()
     assert process.poll() == 0  # it stopped by itself, and saved everything
+
+
+def test_download_goes_to_downloads_and_download_as_asks(window, tmp_path, monkeypatch):
+    from strontium.desktop import window as module
+
+    downloads, chosen = tmp_path / "Downloads", tmp_path / "Chosen"
+    downloads.mkdir()
+    chosen.mkdir()
+    (downloads / "a.txt").write_text("mine")
+    source = tmp_path / "a.txt"
+    source.write_text("from the cloud")
+    node = window.client.upload(source, parent_id=window.folder["id"])
+    monkeypatch.setattr(module, "downloads_folder", lambda: downloads)
+    window.download([node])
+    window.download([node])
+    wait(lambda: not window.transfers.busy)
+    assert (downloads / "a.txt").read_text() == "mine"
+    assert (downloads / "a (1).txt").read_text() == (downloads / "a (2).txt").read_text() == "from the cloud"
+
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (asked.append(args[2]), (str(chosen / "b.txt"), ""))[1])
+    wait(lambda: names(window) == ["a.txt"])
+    next(a for a in window._actions([window.model.nodes[0]]) if a and a[1] == "Download as…")[2]()
+    wait(lambda: (chosen / "b.txt").exists())
+    assert asked == [str(downloads / "a.txt")] and (chosen / "b.txt").read_text() == "from the cloud"
