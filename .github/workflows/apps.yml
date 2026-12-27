@@ -1,7 +1,7 @@
-name: Windows and Linux apps
+name: Apps
 
 # Apps can only be built on their own system. These are built without an address or a key;
-# ./start.sh build adds both on the computer of the cloud's owner.
+# ./start.sh build adds both on the computer of the cloud's owner. The Mac app is only for releases on GitHub.
 on:
   push:
     branches: [main]
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -38,6 +38,7 @@ jobs:
           compression-level: 0
           retention-days: 30
       - name: Start the app and let it update itself
+        if: runner.os != 'macOS' # part of the tests there
         run: python tests/check_build.py
 
   release:
@@ -53,7 +54,7 @@ jobs:
           merge-multiple: true
       - name: Put them where ./start.sh build looks for them
         run: |
-          gh release view apps || gh release create apps --title "Windows and Linux apps" --notes "Parts for ./start.sh build. They have no server address and don't update themselves until your own build adds that."
+          gh release view apps || gh release create apps --title "Apps without a server address" --notes "Parts for ./start.sh build. They have no server address and don't update themselves until your own build adds that."
           gh release upload apps parts/*.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
