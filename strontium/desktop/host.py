@@ -54,7 +54,7 @@ class Host:
         if self.process and self.process.poll() is None:
             self.process.stdin.close()  # the server notices this and saves open documents before it stops
             try:
-                self.process.wait(10)
+                self.process.wait(75)  # Tailscale may take a while to turn the tunnel off
             except subprocess.TimeoutExpired:
                 self.process.kill()
         self.process = None

@@ -59,6 +59,22 @@ That's it. This computer is now the server, at `localhost`, and there is only th
 
 Optional: install [LibreOffice](https://www.libreoffice.org/download/) on the same computer. Office previews then look like the real document. Without it you get a simpler view.
 
+### Commands in the terminal
+
+The terminal window stays open while the cloud runs. Type a command after the `>` and press Enter:
+
+| Command | What it does |
+|---|---|
+| `help` | Lists the commands |
+| `status` | Whether the cloud and the Funnel are running, and the address |
+| `open` | Opens the cloud in your browser |
+| `port 9000` | Changes the port and restarts. The Funnel uses the next number, here 9001. Apps and bookmarks with the old port need the new one. |
+| `build` | [Builds the client app](#build-the-client-app) |
+| `restart` | Stops the cloud and starts it again |
+| `stop` | Stops the cloud and its Funnel |
+
+**Quit** in the tray and closing the terminal window also stop the cloud and its Funnel. If the computer crashed or was switched off, Tailscale may keep an old Funnel. It leads nowhere, and the next start cleans it up. A tunnel you run yourself isn't touched.
+
 <details>
 <summary><b>A home server without a screen</b></summary>
 
@@ -305,7 +321,7 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | A client says it isn't the server it was set to use | The server was set up again and has a new certificate. Choose **Change server** and check it again, or build a client with a locked address again. |
 | "Your files are stored in …, but that folder isn't there" | Connect the disk it is on. If its folder got another name, run `./start.sh server --use-data FOLDER`. |
 | Other devices can't find the cloud | Check that both are on the same network, and allow Python through the home computer's firewall for private networks. |
-| "Port 8765 is already in use" | It is already running. Look in the tray. |
+| "Port 8765 is already in use" | It is already running. Look in the tray. If another program uses the port, start with another one: `./start.sh server --port 9000`. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
 | Someone lost their two-factor phone or mailbox | They can use a backup code, or the owner turns it off under **Settings > People > Manage**. |
 | HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |

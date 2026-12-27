@@ -125,17 +125,22 @@ class Transfer(QObject):
         self.running.set()
 
     def progress(self, done: int, total: int) -> None:
-        self.done, self.total = done, total
+        before = self.done
         self.running.wait()
         if self.cancel.is_set():
             raise Cancelled
-        now = time.monotonic()
-        if now - self.last > 0.1 or done >= total:
+        with self.lock:  # an upload also reports from the thread that asks what has arrived
+            if self.done != before and self.done > done:
+                return  # it went on while this one waited
+            self.done, self.total = done, total
+            now = time.monotonic()
+            if now - self.last < 0.1 and done < total:
+                return
             self.last = now
             self.samples.append((now, done))
             while now - self.samples[0][0] > 4:
                 self.samples.popleft()
-            self.changed.emit()
+        self.changed.emit()
 
     def run(self) -> None:
         self._clock(True)

@@ -45,7 +45,7 @@ ANSWERS = WORK / "answers.json"  # what was answered last time
 PARTS = HERE / "parts"  # apps that were built elsewhere, as SYSTEM.zip
 FROM_GITHUB = "https://github.com/khacboong/Strontium-Cloud/releases/download/apps"
 ELSEWHERE = ("windows-x64", "linux-x64")
-LOCALHOST = "https://localhost:8765"
+LOCALHOST = f"https://localhost:{os.environ.get('STRONTIUM_PORT', '8765')}"
 LEFT_OUT = ["strontium.server", "strontium.desktop.host", "fastapi", "uvicorn", "starlette", "tkinter"]
 
 
@@ -127,7 +127,8 @@ def remember(address: str, change: bool, found: dict) -> dict:
 
 def answers() -> dict:
     try:
-        return {"address": LOCALHOST, "change": True, "version": "", **json.loads(ANSWERS.read_text("utf-8"))}
+        last = {"address": LOCALHOST, "change": True, "version": "", **json.loads(ANSWERS.read_text("utf-8"))}
+        return {**last, "address": LOCALHOST} if last["address"].startswith("https://localhost:") else last  # the port may be another one now
     except (OSError, ValueError):
         return {"address": LOCALHOST, "change": True, "version": ""}
 

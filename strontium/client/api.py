@@ -29,6 +29,8 @@ COMPRESSED = set(
     "jpg jpeg png gif webp heic heif avif mp4 m4v mov mkv webm avi mp3 m4a aac ogg opus flac zip 7z rar gz xz bz2 zst "
     "docx xlsx pptx odt ods odp epub pdf jar apk dmg iso".split()
 )
+SEND = 1 << 16  # bytes that are sent between two looks at whether to pause or stop
+LOOK = 0.25  # seconds between two questions about how much of an upload has arrived
 Progress = Callable[[int, int], None]
 
 
@@ -223,7 +225,7 @@ class CloudClient:
                     if not piece:
                         raise ApiError(0, f"{path.name} changed while it was uploading.", "changed")
                     digest.update(piece)
-                    self._send_piece(up["id"], piece, offset, cancel)
+                    self._send_piece(up["id"], piece, offset, cancel, progress and (lambda n, size=stat.st_size: progress(n, size)))
                     offset += len(piece)
                     if progress:
                         progress(offset, stat.st_size)
@@ -237,13 +239,19 @@ class CloudClient:
             return self._wait_job(result["job"], cancel, unpacking) if "job" in result else result
         raise AssertionError("unreachable")
 
-    def _send_piece(self, upload_id: str, piece: bytes, offset: int, cancel: threading.Event | None) -> None:
+    def _send_piece(self, upload_id: str, piece: bytes, offset: int, cancel: threading.Event | None, moved: Callable[[int], None] | None) -> None:
         sent, tries = 0, 0
         while sent < len(piece):
             if cancel and cancel.is_set():
                 raise Cancelled
             try:
-                answer = self.send("PUT", f"/api/uploads/{upload_id}", params={"offset": offset + sent}, content=piece[sent:]).json()
+                put = {"params": {"offset": offset + sent}, "content": piece[sent:]}
+                if moved:
+                    with self._follow(upload_id, offset + sent, moved) as arrived:
+                        put |= {"headers": {"Content-Length": str(len(piece) - sent)}, "content": _Parts(piece[sent:], lambda: moved(arrived[0]))}
+                        answer = self.send("PUT", f"/api/uploads/{upload_id}", **put).json()
+                else:
+                    answer = self.send("PUT", f"/api/uploads/{upload_id}", **put).json()
                 sent = answer["offset"] - offset
             except ApiError as e:
                 tries += 1
@@ -256,6 +264,27 @@ class CloudClient:
                     pass
                 if not 0 <= sent <= len(piece):
                     raise ApiError(0, "The upload got out of step. Try again.", "wrong_offset") from e
+
+    @contextlib.contextmanager
+    def _follow(self, upload_id: str, start: int, moved: Callable[[int], None]):
+        """Keep asking the server how much has arrived. What was sent says little, as megabytes of it can still wait in this computer."""
+        arrived, done = [start], threading.Event()
+
+        def look() -> None:
+            while not done.wait(LOOK):
+                try:
+                    arrived[0] = max(arrived[0], self.get(f"/uploads/{upload_id}")["offset"])
+                    if not done.is_set():
+                        moved(arrived[0])
+                except (ApiError, Cancelled):
+                    pass  # the upload itself notices
+
+        looking = threading.Thread(target=look, daemon=True)
+        looking.start()
+        try:
+            yield arrived
+        finally:
+            done.set()
 
     def _wait_job(self, job_id: str, cancel: threading.Event | None, unpacking: Progress | None) -> dict:
         delay, failures = 0.1, 0
@@ -277,7 +306,7 @@ class CloudClient:
             if unpacking and job.get("total"):
                 unpacking(job["done"], job["total"])
             time.sleep(delay)
-            delay = min(delay * 1.5, 1)
+            delay = min(delay * 1.5, 0.4)
 
     def upload_folder(
         self, folder: Path, parent_id: str, *, progress: Progress | None = None, cancel: threading.Event | None = None,
@@ -383,7 +412,7 @@ class CloudClient:
                             if f is None:
                                 part = choose(total)
                                 f = part.open("wb")
-                        for chunk in response.iter_raw(1 << 18):
+                        for chunk in response.iter_raw():  # as it arrives. Waiting for a fixed size takes seconds on a slow connection.
                             if cancel and cancel.is_set():
                                 raise Cancelled
                             f.write(chunk)
@@ -455,6 +484,18 @@ def put_in_place(part: Path, target: Path, sha256: str, progress: Progress | Non
         }.get(e.errno, f"It couldn't be saved there ({e.strerror or e}).")  # fmt: skip
         raise ApiError(0, f"{why} The download is finished and kept. Choose another folder, or try again.", "not_saved") from e
     part.unlink(missing_ok=True)
+
+
+class _Parts:
+    """A piece of a file in small parts, with a look in between at whether to pause or stop. It can be read again."""
+
+    def __init__(self, piece: bytes, look: Callable[[], None]):
+        self.piece, self.look = piece, look
+
+    def __iter__(self):
+        for at in range(0, len(self.piece), SEND):
+            self.look()
+            yield self.piece[at : at + SEND]
 
 
 def intact(archive: Path) -> bool:

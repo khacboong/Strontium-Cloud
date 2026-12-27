@@ -56,7 +56,7 @@ def create_app(cloud: Cloud) -> FastAPI:
         with contextlib.suppress(asyncio.CancelledError):
             await task  # housekeeping may be in the middle of something
         await cloud.live.save_all()
-        await run_in_threadpool(cloud.funnel.stop)
+        await run_in_threadpool(cloud.funnel.stop, True)
 
     app = FastAPI(title="Strontium Cloud", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.cloud = cloud

@@ -10,6 +10,7 @@ dist/
 strontium-data/
 .venv-*/
 .python-choice.json
+.start-settings.json
 .last-update.tar.gz
 logs/
 parts/

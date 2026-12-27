@@ -29,6 +29,10 @@ from .tls import ensure_certificate
 
 log = logging.getLogger("strontium")
 quitting = threading.Event()
+# Closing the terminal window counts too, unless it was started with nohup.
+STOP_SIGNALS = [signal.SIGINT, signal.SIGTERM]
+if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+    STOP_SIGNALS.append(signal.SIGHUP)
 
 
 def lan_address() -> str:
@@ -216,7 +220,7 @@ def main() -> None:
     if args.follow_stdin:
         # The desktop app started us. When it closes the pipe or goes away, stop cleanly on every system.
         threading.Thread(target=lambda: (sys.stdin.buffer.read(), quit_now()), daemon=True).start()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in STOP_SIGNALS:
         signal.signal(sig, quit_now)
     while True:
         cloud.mover = mover

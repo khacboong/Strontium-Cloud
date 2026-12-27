@@ -72,9 +72,9 @@ def break_after(monkeypatch, client, times, size=700_000):
                 left[0] -= 1
                 pieces = response.iter_raw
 
-                def broken(n):
+                def broken():
                     done = 0
-                    for piece in pieces(n):
+                    for piece in pieces(1 << 18):
                         yield piece
                         done += len(piece)
                         if done > size:
@@ -267,6 +267,20 @@ def test_a_download_moves_safely_to_another_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", fsync)
     put_in_place(part, target, sha)
     assert target.read_bytes() == data and not part.exists() and len(list(disk.iterdir())) == 1
+
+
+def test_progress_follows_what_has_arrived(server, remote, tmp_path, monkeypatch):
+    """Also in the middle of a piece, on a slow connection."""
+    from strontium.client import api
+
+    source = tmp_path / "a.bin"
+    source.write_bytes(os.urandom(4_000_000))  # less than one piece
+    monkeypatch.setattr(api, "LOOK", 0.02)
+    read = api._Parts.__iter__
+    monkeypatch.setattr(api._Parts, "__iter__", lambda self: (time.sleep(0.01) or part for part in read(self)))
+    seen = []
+    server.upload(source, parent_id=remote, progress=lambda done, total: seen.append(done))
+    assert len(set(seen)) > 5 and seen == sorted(seen) and seen[-1] == 4_000_000
 
 
 def test_a_folder_reports_its_steps(server, remote, tmp_path):

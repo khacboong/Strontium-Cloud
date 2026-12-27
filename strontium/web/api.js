@@ -61,13 +61,13 @@ export async function upload(blob, options, progress, signal, place, unpacking) 
       for (let offset = 0; offset < blob.size;) {
         const piece = blob.slice(offset, offset + start.chunk);
         const buffer = await piece.arrayBuffer();
-        const [end] = await Promise.all([sendPiece(start.id, new Blob([buffer]), offset, signal), hasher.call("sha", buffer.slice(0))]);
+        const [end] = await Promise.all([sendPiece(start.id, new Blob([buffer]), offset, signal, (at) => progress?.(at / blob.size)?.catch(() => {})), hasher.call("sha", buffer.slice(0))]);
         offset = end;
         await progress?.(offset / Math.max(1, blob.size));
       }
       const { sha } = await hasher.finish();
       let result = await post(`/uploads/${start.id}/finish`, { sha256: sha, ...(place && { parent_id: place() }) });
-      for (let delay = 150; result.job; delay = Math.min(delay * 1.5, 1000)) {
+      for (let delay = 150; result.job; delay = Math.min(delay * 1.5, 400)) {
         await pause(delay);
         const job = await get(`/jobs/${result.job}`);
         if (job.state === "error") throw new ApiError(400, job);
@@ -131,17 +131,26 @@ export async function download(href, t, begin, progress) {
   } finally { hasher.worker.terminate(); }
 }
 
-async function sendPiece(id, piece, offset, signal) {
+async function sendPiece(id, piece, offset, signal, moved) {
   const end = offset + piece.size;
   let at = offset;
   for (let tries = 0; at < end;) {
+    let sending = true;
+    (async () => { // fetch() doesn't tell how far it is, so ask the server what has arrived
+      for (;;) {
+        await pause(250);
+        const seen = sending && await get(`/uploads/${id}`).catch(() => null);
+        if (!sending) return;
+        if (seen && seen.offset > at) moved(seen.offset);
+      }
+    })();
     try {
       at = (await api("PUT", `/uploads/${id}?offset=${at}`, piece.slice(at - offset), { signal })).offset;
     } catch (e) {
       if (e.name === "AbortError" || ++tries > 6 || !(e.status === 0 || e.status >= 500 || e.code === "wrong_offset")) throw e;
       await pause(Math.min(1000 * 2 ** tries, 20000));
       at = (await get(`/uploads/${id}`).catch(() => ({ offset: at }))).offset;
-    }
+    } finally { sending = false; }
   }
   return at;
 }

@@ -163,14 +163,14 @@ async function run(t) {
 }
 /** Work calls this now and then. It waits while the transfer is paused. */
 async function moved(t, done, step = "") {
+  if (t.resumed) await t.resumed; // what is still on its way doesn't count while it says "Paused"
+  t.stop.signal.throwIfAborted();
   t.done = done;
   t.step = step;
   const now = performance.now();
   t.samples.push([now, done]);
   while (now - t.samples[0][0] > 4000) t.samples.shift();
   if (now - (t.drawn || 0) > 100) { t.drawn = now; t.draw(); }
-  if (t.resumed) await t.resumed;
-  t.stop.signal.throwIfAborted();
 }
 addEventListener("beforeunload", (e) => { if (active) e.preventDefault(); });
 
