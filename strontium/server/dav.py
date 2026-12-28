@@ -218,7 +218,7 @@ async def dav(request: Request, path: str = "") -> Response:
                     size += len(chunk)
                     await run_in_threadpool(f.write, chunk)
                     if size % (64 << 20) < len(chunk):  # also stops uploads that hide their size
-                        await run_in_threadpool(cloud.files.check_quota, parent["drive_id"], size)
+                        await run_in_threadpool(cloud.files.check_quota, parent["drive_id"], size, True)
             if announced.isdigit() and "content-length" in request.headers and size != int(announced):
                 raise CloudError(400, "The upload was cut off.", "incomplete")
             node_id = await run_in_threadpool(

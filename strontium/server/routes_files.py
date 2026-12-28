@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import re
 import sqlite3
 import threading
@@ -398,6 +399,11 @@ async def upload_chunk(upload_id: str, offset: int, request: Request) -> dict:
                 end += len(part)
         except ClientDisconnect:
             pass  # keep what arrived, the client asks for the offset and goes on
+        except OSError as e:
+            if e.errno != errno.ENOSPC:
+                raise
+            f.truncate(offset)
+            raise CloudError(507, "The disk of the home cloud is full.", "disk_full") from e
     return {"offset": end}
 
 

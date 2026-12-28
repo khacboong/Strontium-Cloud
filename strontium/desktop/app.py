@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import strontium
 from strontium.client.api import Cancelled, CloudClient
-from strontium.common import home_folder
+from strontium.common import home_folder, own_temp
 
 from . import theme, updater
 from .config import Config, config_dir
@@ -405,6 +405,7 @@ def main(server: dict | None = None) -> int:
     parser.add_argument("--version", action="version", version=strontium.__version__)
     parser.add_argument("--self-test", default="", metavar="FILE", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    own_temp()
     if server is None and args.client:
         server = {"url": "", "cert": None, "fixed": False}
     if server:  # keeps its settings apart from the app that runs the server, which may be on the same computer

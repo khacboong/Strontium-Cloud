@@ -313,6 +313,8 @@ What you should know:
 | macOS | `~/Library/Application Support/StrontiumCloud/server` |
 | Linux | `~/.local/share/strontium-cloud/server` |
 
+If Strontium Cloud itself is on another disk, for example `F:\Strontium`, it asks at the start whether to move everything into its own folder. Files, accounts, settings and temporary files are then all in `strontium-data` there, and the system's disk doesn't fill up. Every file is checked after copying. The old copy stays until you delete it under **Settings > Storage folder**. To do this on the same disk, run `./start.sh server --move-home`.
+
 Files are stored under their checksums, not their names, so restore the whole folder rather than single files. To use a restored folder, run `./start.sh server --use-data FOLDER`.
 
 **Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your storage folder isn't touched.

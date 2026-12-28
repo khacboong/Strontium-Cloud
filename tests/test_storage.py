@@ -9,8 +9,9 @@ import time
 import pytest
 from conftest import PASSWORD, free_port
 
+from strontium import common
 from strontium.client.api import ApiError, CloudClient, probe
-from strontium.server import storage
+from strontium.server import files, storage
 from strontium.server.db import Database
 
 
@@ -178,3 +179,57 @@ def test_only_the_owner_at_the_server(cloud, home, owner, bob, outside):
     assert outside.get("/api/storage").status_code in (401, 403)
     assert owner("GET", "/storage")["here"] is False
     owner("POST", "/storage/move", 403, json={"folder": "/tmp"})  # another computer at home
+
+
+def test_everything_moves_into_the_project(mover, tmp_path, monkeypatch):
+    """As with a program on F: and a full C:. A stop in between changes nothing."""
+    old, project = tmp_path / "profile", tmp_path / "project"
+    (tmp_path / "home").rename(old)
+    (old / "desktop" / "unfinished").mkdir(parents=True)
+    (old / "desktop" / "settings.json").write_text("{}")
+    (old / "desktop" / "unfinished" / "x.part").write_text("half")
+    (old / "update-key.pem").write_text("secret")
+    project.mkdir()
+    monkeypatch.delenv("STRONTIUM_HOME")
+    monkeypatch.delenv("STRONTIUM_DATA", raising=False)
+    monkeypatch.setattr(common, "user_folder", lambda: old)
+    for module in (common, storage):
+        monkeypatch.setattr(module, "inside_project", lambda: project / "strontium-data")
+    new = project / "strontium-data"
+
+    monkeypatch.setattr(storage.shutil, "copytree", lambda *_, **__: (_ for _ in ()).throw(OSError("stopped")))
+    with pytest.raises(OSError):
+        storage.move_home()
+    assert common.home_folder() == old and storage.find_data(None) == (new / "server", False)
+    monkeypatch.undo()
+    monkeypatch.delenv("STRONTIUM_HOME", raising=False)
+    monkeypatch.setattr(common, "user_folder", lambda: old)
+    for module in (common, storage):
+        monkeypatch.setattr(module, "inside_project", lambda: new)
+
+    storage.move_home()
+    assert common.home_folder() == new and storage.find_data(None) == (new / "server", False)
+    assert len(list(new.glob("server/blobs/*/*"))) == 5 and (new / "desktop" / "settings.json").is_file()
+    assert not (new / "desktop" / "unfinished").exists() and not list(new.rglob("*.pem"))
+    after = storage.Mover(new / "server", False)
+    assert [o["path"] for o in after.old_copies()] == [str(old / "server")]
+    after.delete_old(str(old / "server"))
+    assert not (old / "server").exists() and (old / "update-key.pem").is_file()
+    monkeypatch.setattr(common.tempfile, "tempdir", None)
+    common.own_temp()
+    assert common.tempfile.gettempdir() == str(new / "temp")
+
+
+def test_a_finished_upload_needs_no_second_room(owner, cloud, monkeypatch):
+    """The file is on the disk already when it is finished, so only its size once has to fit."""
+    size = 3_000_000
+    free = {"now": files.FREE_SPACE_RESERVE + size + 1000}
+    monkeypatch.setattr(files.shutil, "disk_usage", lambda _: type("Usage", (), {"free": free["now"]}))
+    content = os.urandom(size)
+    root = owner.me["root_id"]
+    started = owner("POST", "/uploads", json={"parent_id": root, "name": "film.mov", "size": size})
+    owner("PUT", f"/uploads/{started['id']}?offset=0", content=content)
+    free["now"] -= size
+    done = owner("POST", f"/uploads/{started['id']}/finish", json={"sha256": storage.hashlib.sha256(content).hexdigest()})
+    assert done["size"] == size
+    owner("POST", "/uploads", 507, json={"parent_id": root, "name": "next.mov", "size": size})  # it says so before the upload
