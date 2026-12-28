@@ -24,7 +24,7 @@ from .app import Gate, create_app
 from .context import Cloud
 from .files import CloudError
 from .routes_accounts import check_password_rules, clear_2fa
-from .storage import Mover, find_data, move_home, use_data
+from .storage import Mover, earlier_cloud, find_data, use_data
 from .tls import ensure_certificate
 
 log = logging.getLogger("strontium")
@@ -184,7 +184,6 @@ def main() -> None:
     parser.add_argument("--data", type=Path, help="use this folder for files and accounts, for this start only")
     parser.add_argument("--move-data", type=Path, metavar="FOLDER", help="move files and accounts to another folder or disk, and exit")
     parser.add_argument("--use-data", type=Path, metavar="FOLDER", help="use a cloud that is already in this folder from now on, and exit")
-    parser.add_argument("--move-home", action="store_true", help="move files, accounts and settings into the folder of this program, and exit")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--funnel-port", type=int, default=8766, help="local port that tunnels connect to")
     parser.add_argument("--host", default="0.0.0.0", help="use 127.0.0.1 to hide it from the home network")
@@ -204,9 +203,6 @@ def main() -> None:
         for host, port in ports:
             if not port_is_free(host, port):
                 sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
-    if args.move_home:
-        move_home()
-        return
     own_temp()
     mover = Mover(data, fixed)
     if args.move_data:
@@ -218,6 +214,10 @@ def main() -> None:
         mover.cancel()
         cloud.stop()
 
+    earlier = None if fixed else earlier_cloud()
+    if earlier:
+        log.info("This is a new, empty cloud. Your cloud from before is still in %s", earlier)
+        log.info("To go on with that one, stop this and start it once with: server --use-data \"%s\"", earlier)
     cloud = Cloud(data, args.port, args.funnel_port, not args.no_https)
     if args.reset_owner:
         reset_owner(cloud)

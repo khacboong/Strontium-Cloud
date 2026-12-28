@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from strontium.common import home_folder, inside_project, is_inside_project
+from strontium.common import home_folder, user_folder
 
 from .files import CloudError
 
@@ -43,6 +43,17 @@ def read_pointer() -> dict:
     except (OSError, ValueError, KeyError, TypeError) as e:
         # Starting an empty cloud instead would look as if everything was gone.
         raise SystemExit(f"Can't read {pointer()}, which says where your files are stored: {e}") from e
+
+
+def earlier_cloud() -> Path | None:
+    """Up to version 0.0.3 everything was in the user's profile. Say so instead of looking as if it was gone."""
+    if home_folder() == user_folder() or read_pointer()["data"] or (home_folder() / "server" / DATABASE).is_file():
+        return None
+    try:
+        data = Path(json.loads((user_folder() / "storage.json").read_text("utf-8"))["data"])
+    except (OSError, ValueError, KeyError, TypeError):
+        data = user_folder() / "server"
+    return data if (data / DATABASE).is_file() else None
 
 
 def write_pointer(data: Path, old: list[str]) -> None:
@@ -342,45 +353,3 @@ class Mover:
             "state": self.state, "message": self.message, "target": str(self.target or ""),
             "done": min(self.done, self.total), "total": self.total,
         }  # fmt: skip
-
-
-def move_home() -> None:
-    """Move the server's files and the app's settings into the project folder. Nothing is running now.
-
-    storage.json arrives there last. Until then everything keeps using the old folder, so this can stop at any
-    moment and go on at the next start. The key that signs the apps stays in the user's profile.
-    """
-    if is_inside_project():
-        return
-    old, new = home_folder(), inside_project()
-    new.mkdir(exist_ok=True)
-    if os.name == "posix":
-        new.chmod(0o700)
-    data = find_data(None)[0]
-    if (data / DATABASE).is_file() and data.is_relative_to(old.resolve()):
-        (new / "server").mkdir(exist_ok=True)
-        mover = Mover(data, False)
-        try:
-            mover.begin(str(new / "server"), lambda: None)
-        except CloudError as e:
-            raise SystemExit(e.message) from e
-        log.info("Moving your cloud to %s. Every file is checked, so this can take a while.", new)
-        while mover.thread.is_alive():
-            mover.thread.join(5)
-            log.info("%d%%", 100 * mover.done / max(1, mover.total))
-        if mover.state == "error" or not mover.finish():
-            raise SystemExit(f"{mover.message} Nothing was changed, and your files are still in {data}.")
-    for folder in (old / "desktop", old / "client"):
-        if folder.is_dir():
-            shutil.copytree(folder, new / folder.name, ignore=shutil.ignore_patterns("unfinished"), dirs_exist_ok=True)
-    saved = read_pointer()
-    text = json.dumps(saved, indent=1)
-    part = new / "storage.new"
-    with part.open("w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(part, new / "storage.json")
-    log.info("From now on, everything is in %s", new)
-    if saved["old"]:
-        log.info("The old copy still takes up room on the other disk. Look around in your cloud, then delete it under Settings > Storage folder.")

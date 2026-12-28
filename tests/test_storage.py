@@ -181,43 +181,30 @@ def test_only_the_owner_at_the_server(cloud, home, owner, bob, outside):
     owner("POST", "/storage/move", 403, json={"folder": "/tmp"})  # another computer at home
 
 
-def test_everything_moves_into_the_project(mover, tmp_path, monkeypatch):
-    """As with a program on F: and a full C:. A stop in between changes nothing."""
-    old, project = tmp_path / "profile", tmp_path / "project"
-    (tmp_path / "home").rename(old)
-    (old / "desktop" / "unfinished").mkdir(parents=True)
-    (old / "desktop" / "settings.json").write_text("{}")
-    (old / "desktop" / "unfinished" / "x.part").write_text("half")
-    (old / "update-key.pem").write_text("secret")
+def test_everything_is_next_to_the_program(tmp_path, monkeypatch):
+    project, profile = tmp_path / "project", tmp_path / "profile"
     project.mkdir()
-    monkeypatch.delenv("STRONTIUM_HOME")
-    monkeypatch.delenv("STRONTIUM_DATA", raising=False)
-    monkeypatch.setattr(common, "user_folder", lambda: old)
-    for module in (common, storage):
-        monkeypatch.setattr(module, "inside_project", lambda: project / "strontium-data")
-    new = project / "strontium-data"
-
-    monkeypatch.setattr(storage.shutil, "copytree", lambda *_, **__: (_ for _ in ()).throw(OSError("stopped")))
-    with pytest.raises(OSError):
-        storage.move_home()
-    assert common.home_folder() == old and storage.find_data(None) == (new / "server", False)
-    monkeypatch.undo()
     monkeypatch.delenv("STRONTIUM_HOME", raising=False)
-    monkeypatch.setattr(common, "user_folder", lambda: old)
+    monkeypatch.delenv("STRONTIUM_DATA", raising=False)
+    monkeypatch.setattr(common, "project_folder", lambda: project)
     for module in (common, storage):
-        monkeypatch.setattr(module, "inside_project", lambda: new)
-
-    storage.move_home()
-    assert common.home_folder() == new and storage.find_data(None) == (new / "server", False)
-    assert len(list(new.glob("server/blobs/*/*"))) == 5 and (new / "desktop" / "settings.json").is_file()
-    assert not (new / "desktop" / "unfinished").exists() and not list(new.rglob("*.pem"))
-    after = storage.Mover(new / "server", False)
-    assert [o["path"] for o in after.old_copies()] == [str(old / "server")]
-    after.delete_old(str(old / "server"))
-    assert not (old / "server").exists() and (old / "update-key.pem").is_file()
+        monkeypatch.setattr(module, "user_folder", lambda: profile)
     monkeypatch.setattr(common.tempfile, "tempdir", None)
     common.own_temp()
-    assert common.tempfile.gettempdir() == str(new / "temp")
+    assert common.tempfile.gettempdir() == str(project / "strontium-data" / "temp")
+    data = project / "strontium-data" / "server"
+    assert storage.find_data(None) == (data, False) and storage.earlier_cloud() is None
+
+    (profile / "server").mkdir(parents=True)
+    Database(profile / "server" / "strontium.db").close()
+    assert storage.earlier_cloud() == profile / "server"  # it isn't silently left behind
+    data.mkdir()
+    Database(data / "strontium.db").close()
+    assert storage.earlier_cloud() is None
+    storage.use_data(profile / "server")
+    assert storage.find_data(None) == (profile / "server", False)
+    monkeypatch.setattr(common, "project_folder", lambda: None)  # a built app
+    assert common.home_folder() == profile
 
 
 def test_a_finished_upload_needs_no_second_room(owner, cloud, monkeypatch):

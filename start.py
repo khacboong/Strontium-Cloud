@@ -12,7 +12,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -26,12 +25,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHOICE = HERE / ".python-choice.json"  # which Python was picked, and what is installed in it
-SETTINGS = HERE / ".start-settings.json"  # the port, and whether the files stay on the other disk
+SETTINGS = HERE / ".start-settings.json"  # the port
 LOG = HERE / "logs" / "strontium.log"
 LOG_LIMIT = 2_000_000
 NEEDS = {"app": "PyInstaller", "client": "PySide6", "server": "fastapi", "build": "PyInstaller"}  # what shows that the packages are there
 EXTRAS = {"app": "[desktop,build]", "client": "[desktop]", "server": "", "build": "[desktop,build]"}
-ONCE = {"--reset-owner", "--move-data", "--move-home", "--use-data", "--version", "--help", "-h"}  # these do one thing and end
+ONCE = {"--reset-owner", "--move-data", "--use-data", "--version", "--help", "-h"}  # these do one thing and end
 PROMPT = "> "
 HELP = """Commands:
   status         whether the cloud is running, and its addresses
@@ -228,7 +227,7 @@ class Console:
             say(f"The address becomes http://localhost:{new}, and the same port in your home network. A Funnel keeps its address.")
             say("Apps and bookmarks with the old port stop working until people enter the new one, or get an app that you build again.")
             if ask("Change the port and restart the cloud?", False):
-                remember(port=new)
+                SETTINGS.write_text(json.dumps({"port": new}), "utf-8")
                 return self.do_restart(rest)
         return False
 
@@ -247,46 +246,6 @@ class Console:
         say("Stopping")
         self.end()
         return True
-
-
-def remember(**new) -> None:
-    try:
-        old = json.loads(SETTINGS.read_text("utf-8"))
-    except (OSError, ValueError):
-        old = {}
-    SETTINGS.write_text(json.dumps({**old, **new}), "utf-8")
-
-
-def home_elsewhere() -> Path | None:
-    """The folder with the cloud's files, if it is on another disk than this program."""
-    sys.path.insert(0, str(HERE))
-    from strontium.common import is_inside_project, user_folder
-
-    if is_inside_project() or os.environ.get("STRONTIUM_HOME") or os.environ.get("STRONTIUM_DATA"):
-        return None
-    home = there = user_folder()
-    while not there.exists():
-        there = there.parent
-    return home if there.stat().st_dev != HERE.stat().st_dev else None
-
-
-def move_here(python: Path, home: Path) -> None:
-    """Whoever puts this program on another disk wants the files there too, not on the system's disk."""
-    try:
-        if json.loads(SETTINGS.read_text("utf-8")).get("stay"):
-            return
-    except (OSError, ValueError):
-        pass
-    if home.exists():
-        there, here = (shutil.disk_usage(p).free / 1e9 for p in (home, HERE))
-        say(f"\nYour cloud keeps its files on another disk than this program:\n  {home} ({there:.0f} GB free)\n  {HERE} ({here:.0f} GB free)")
-        if not ask("Move everything into this folder?", True):
-            remember(stay=True)
-            say("Nothing was moved. You can still do it later with: server --move-home")
-            return
-    port = port_of([])
-    if run([str(python), "-m", "strontium.server", "--move-home", "--port", str(port), "--funnel-port", str(port + 1)]):
-        say("It wasn't moved, so your cloud goes on with the old folder. The lines above say why.")
 
 
 def port_of(args: list[str]) -> int:
@@ -411,9 +370,6 @@ def main(args: list[str]) -> int:
         return run([str(python), "build_client.py", *args], STRONTIUM_PORT=str(port_of([])))
     if mode == "client":
         args = ["--client", *args]
-    asks = mode != "client" and sys.stdin and sys.stdin.isatty() and not ONCE & {a.split("=")[0] for a in args} and "--data" not in " ".join(args)
-    if asks and (home := home_elsewhere()):
-        move_here(python, home)
     say(f"Starting Strontium Cloud. What it prints is also saved in {LOG.relative_to(HERE)}")
     if mode != "server" and os.name == "nt" and "--hidden" in args:  # as when Windows starts, so without a window
         with LOG.open("ab") as log:

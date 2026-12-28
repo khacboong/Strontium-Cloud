@@ -165,23 +165,6 @@ def test_client_and_build(start, mode, package, ends):
     assert start.ran[1][-1].endswith(package) and start.ran[-1][-len(ends) :] == ends
 
 
-def test_another_disk_is_offered_once(start, tmp_path, monkeypatch, capsys):
-    start.SETTINGS = tmp_path / ".start-settings.json"
-    monkeypatch.setattr(start, "home_elsewhere", lambda: tmp_path)
-    start.answers = ["no", "n"]
-    start.main(["server"])
-    assert "another disk" in capsys.readouterr().out and not any("--move-home" in c for c in start.ran)
-    start.remember(port=9000)
-    start.main(["server"])  # it doesn't ask again
-    assert json.loads(start.SETTINGS.read_text()) == {"stay": True, "port": 9000}
-    start.SETTINGS.unlink()
-    start.ran.clear()
-    start.answers = [""]
-    start.main(["server"])
-    moved, started = start.ran
-    assert "--move-home" in moved and "--move-home" not in started
-
-
 def test_the_port_can_change_while_it_runs(start, capsys, monkeypatch):
     monkeypatch.delenv("STRONTIUM_PORT", raising=False)
     monkeypatch.setattr(start, "SETTINGS", start.HERE / ".start-settings.json")

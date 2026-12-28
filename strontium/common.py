@@ -34,31 +34,31 @@ def fingerprint(pem: str) -> str:
     return " ".join(raw[i : i + 4] for i in range(0, 32, 4))
 
 
-def inside_project() -> Path:
-    """Where everything goes instead of the user's profile, once move_home() has filled it. GitHub never gets this folder."""
-    return Path(__file__).resolve().parent.parent / "strontium-data"
-
-
-def is_inside_project() -> bool:
-    """Decided here and not by the start script, so every way to start finds the same cloud. A built app has no project."""
-    return not getattr(sys, "frozen", False) and not os.environ.get("STRONTIUM_HOME") and (inside_project() / "storage.json").is_file()
+def project_folder() -> Path | None:
+    """The folder with start.py. A built app has none, and neither has a package that was installed without the project."""
+    folder = Path(__file__).resolve().parent.parent
+    return None if getattr(sys, "frozen", False) or not (folder / "start.py").is_file() else folder
 
 
 def home_folder() -> Path:
-    """Holds the settings of the desktop app, and the server's files unless they were moved."""
-    return inside_project() if is_inside_project() else user_folder()
+    """Holds the server's files unless another folder was chosen, and the settings of the desktop app.
+
+    Next to the program, so that everything is on the disk that was chosen for it. GitHub never gets this folder.
+    """
+    project = project_folder()
+    return user_folder() if os.environ.get("STRONTIUM_HOME") or project is None else project / "strontium-data"
 
 
 def own_temp() -> None:
-    """Temporary files can be as large as an uploaded folder, so they belong on the disk that was chosen for the cloud."""
-    if is_inside_project():
-        folder = inside_project() / "temp"
-        folder.mkdir(exist_ok=True)
+    """Temporary files can be as large as an uploaded folder, so they belong on the same disk."""
+    if project_folder():
+        folder = home_folder() / "temp"
+        folder.mkdir(parents=True, exist_ok=True)
         tempfile.tempdir = str(folder)
 
 
 def user_folder() -> Path:
-    """The usual place on this system."""
+    """The usual place on this system, for built apps and the key that signs them."""
     if os.environ.get("STRONTIUM_HOME"):
         return Path(os.environ["STRONTIUM_HOME"])
     if sys.platform == "win32":

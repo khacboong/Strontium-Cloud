@@ -182,7 +182,7 @@ After that it connects by itself. If changing is allowed, **Change server** is u
 The client asks its own cloud server for a newer version **at every start**. If there is one, it downloads it, checks it, and restarts by itself. **Later** skips it until the next start. To give everyone a new version, run `./start.sh build` again, press Enter for the next number, and put it on your server.
 
 - **Versions** have three numbers from 0 to 99, such as `0.0.1`. A first number of 0 means a test version. After `0.0.9` comes `0.0.10`, and after `0.0.99` comes `0.1.0`. Apps only take a higher version, never a lower one.
-- **Only you can make updates.** The first build makes a key in `update-key.pem`, next to the settings of the desktop app: `~/Library/Application Support/StrontiumCloud` on a Mac, `%LOCALAPPDATA%\StrontiumCloud` on Windows, `~/.local/share/strontium-cloud` on Linux. Apps refuse every update that wasn't signed with it, even from your own server. **Keep a copy of it somewhere safe and never share it.** Without it, everyone has to install the app again by hand.
+- **Only you can make updates.** The first build makes a key in `update-key.pem`, in your user profile and not in the project: `~/Library/Application Support/StrontiumCloud` on a Mac, `%LOCALAPPDATA%\StrontiumCloud` on Windows, `~/.local/share/strontium-cloud` on Linux. Apps refuse every update that wasn't signed with it, even from your own server. **Keep a copy of it somewhere safe and never share it.** Without it, everyone has to install the app again by hand.
 - **A failed update changes nothing.** The new version is started once as a test before it takes the place of the old one. If the download breaks off, is damaged, or the new version doesn't start, the old one goes on.
 - The address, whether it can be changed, and the sign-in stay as they were in the installed app. A build with another address therefore doesn't move people to it.
 - Without the server, or without a newer version, the app starts as always.
@@ -305,19 +305,13 @@ What you should know:
 
 ## Backups, updates and problems
 
-**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you moved it, that is:
+**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you chose another one, that is `strontium-data/server` in the folder of Strontium Cloud. Settings and temporary files are in `strontium-data` too, so nothing fills up the system's disk. **Don't delete `strontium-data`: it is your cloud.** Git and GitHub ignore it.
 
-| System | Storage folder |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\StrontiumCloud\server` |
-| macOS | `~/Library/Application Support/StrontiumCloud/server` |
-| Linux | `~/.local/share/strontium-cloud/server` |
-
-If Strontium Cloud itself is on another disk, for example `F:\Strontium`, it asks at the start whether to move everything into its own folder. Files, accounts, settings and temporary files are then all in `strontium-data` there, and the system's disk doesn't fill up. Every file is checked after copying. The old copy stays until you delete it under **Settings > Storage folder**. To do this on the same disk, run `./start.sh server --move-home`.
+Up to version 0.0.3 the files were in `%LOCALAPPDATA%\StrontiumCloud\server` on Windows, `~/Library/Application Support/StrontiumCloud/server` on a Mac and `~/.local/share/strontium-cloud/server` on Linux. To go on with that cloud, run `./start.sh server --use-data FOLDER` once, and then move it with **Settings > Storage folder** if you like.
 
 Files are stored under their checksums, not their names, so restore the whole folder rather than single files. To use a restored folder, run `./start.sh server --use-data FOLDER`.
 
-**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your storage folder isn't touched.
+**Update:** quit, run `git pull` or copy the new files into the folder, and start it again. Don't replace the whole folder with the new one, because `strontium-data` in it is your cloud.
 
 | Problem | What helps |
 | --- | --- |
