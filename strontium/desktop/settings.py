@@ -34,6 +34,8 @@ from .dialogs import (
     gb_input,
     groups_pane,
     link_base,
+    link_note,
+    link_ready,
     mail_codes_setup,
     manage_user,
     number,
@@ -357,13 +359,16 @@ def sections(window, page: SettingsPage) -> list[tuple]:
         yield new_accounts(signups)
 
     def invites(data):
-        rows, standard = data
+        rows, standard, me = data  # the address may have changed since the app started
+        why = link_note(me)
+        if why:
+            yield card(row(icon_label("home"), (label(why, wrap=True), 1)))
         for i in rows:
             spent = i["uses"] >= i["max_uses"] or (i["expires_at"] and i["expires_at"] < time.time())
             ends = f"Expires {full_date(i['expires_at'])}" if i["expires_at"] else "Never expires"
             remove = button("Remove", lambda i=i: act(page.panes["invites"], lambda: client.delete(f"/admin/invites/{i['id']}")), "danger")
             yield card(row((label(i["note"] or "Invite", "strong"), 1), label("Used up or expired", "pill") if spent else None, remove),
-                       None if spent else copy_row(f"{link_base(me)}/#join={i['code']}", "Copy link"),
+                       None if spent or not link_ready(me) else copy_row(f"{link_base(me)}/#join={i['code']}", "Copy link"),
                        label(f"Code {i['code']}. Used {i['uses']} of {i['max_uses']}. {ends}.", "muted", wrap=True, select=True))  # fmt: skip
         note, quota, uses, expires = text_input(hint="For example: Grandma"), gb_input(standard["quota"]), text_input("1"), chooser(DAYS, 7)
 
@@ -529,7 +534,7 @@ def sections(window, page: SettingsPage) -> list[tuple]:
             add("Server", "server", "server", "Name and address", Pane(get_me, general)),
             add("Server", "storage", "disk", "Storage folder", StoragePane(client, page)),
             add("Server", "people", "people", "People", Pane(lambda: (client.get("/admin/users"), client.get("/admin/signups")), people)),
-            add("Server", "invites", "plus", "Invites", Pane(lambda: (client.get("/admin/invites"), client.get("/admin/signups")), invites)),
+            add("Server", "invites", "plus", "Invites", Pane(lambda: (client.get("/admin/invites"), client.get("/admin/signups"), client.get("/me")), invites)),
             add("Server", "providers", "key", "Google and Microsoft", Pane(lambda: client.get("/admin/providers"), providers)),
             add("Server", "mail", "mail", "Email", Pane(lambda: client.get("/admin/mail"), mail)),
             add("Server", "groups", "people", "Groups", groups_pane(client, me)),

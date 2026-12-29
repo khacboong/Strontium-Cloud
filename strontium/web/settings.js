@@ -1,6 +1,6 @@
 // The settings page. Each section returns what goes on the page when it is opened.
 import { api, del, get, patch, post, put } from "./api.js";
-import { addPerson, copyRow, days, DAYS, GB, linkBase, pairDialog, qrImage } from "./dialogs.js";
+import { addPerson, copyRow, days, DAYS, GB, linkBase, linkNote, linkReady, pairDialog, qrImage } from "./dialogs.js";
 import { goTo, logo } from "./providers.js";
 import { addDownload } from "./transfers.js";
 import { ask, attempt, avatar, button, check, choose, confirm, dialog, el, field, fullDate, icon, iconButton, size, toast, when } from "./ui.js";
@@ -194,7 +194,7 @@ export function settingsSections(me, refresh) {
     const sessions = await get("/me/sessions");
     return [
       el("div", { class: "card" }, el("div", { class: "row" }, el("div", { class: "grow" }, el("h3", {}, "Connect a phone or another device"), el("p", { class: "muted" }, "Scan a code instead of typing your password. It works once.")),
-        button("Show code", () => attempt(() => pairDialog(me)), "primary", "phone"))),
+        button("Show code", () => attempt(() => pairDialog()), "primary", "phone"))),
       sessions.map((s) => el("div", { class: "row" }, icon(s.kind === "app" ? "sync" : "laptop"),
         el("div", { class: "grow" }, el("div", { class: "cut" }, s.device, s.current && " (this one)"), el("div", { class: "muted small" }, `${s.kind === "app" ? "App password. " : ""}${s.trusted ? "Connected at home" : "Connected from outside"}, last used ${when(s.seen_at)}`)),
         !s.current && button(s.kind === "app" ? "Remove" : "Sign out", () => attempt(async () => { await del(`/me/sessions/${s.id}`); reload(); }), "danger"))),
@@ -206,7 +206,7 @@ export function settingsSections(me, refresh) {
       el("p", {}, "Apps that support WebDAV can sync files and back up photos automatically. Make a separate app password for each one."),
       field("What is it for?", name),
       button("Create app password", () => attempt(async () => {
-        const made = await post("/me/app-passwords", { name: name.value || "WebDAV app" });
+        const made = await post("/me/app-passwords", { name: name.value || "WebDAV app" }), me = await get("/me");
         out.replaceChildren(el("div", { class: "card" }, el("p", {}, "Enter these in the app. The password is shown only once."),
           el("div", { class: "muted small" }, "Address"), copyRow(me.link + made.path), el("div", { class: "muted small" }, "Username"), copyRow(made.username), el("div", { class: "muted small" }, "Password"), copyRow(made.password)));
       }), "primary"), out,
@@ -238,14 +238,16 @@ export function settingsSections(me, refresh) {
     button("Manage", () => manageUser(u, me, reload))));
 
   const invites = async (reload) => {
-    const [list, standard] = await Promise.all([get("/admin/invites"), get("/admin/signups")]), note = el("input", { placeholder: "For example: Grandma" }), quota = el("input", { type: "number", min: 0, placeholder: "No limit", value: standard.quota === null ? "" : String(standard.quota / GB) });
+    const [list, standard, me] = await Promise.all([get("/admin/invites"), get("/admin/signups"), get("/me")]), note = el("input", { placeholder: "For example: Grandma" }), quota = el("input", { type: "number", min: 0, placeholder: "No limit", value: standard.quota === null ? "" : String(standard.quota / GB) });
     const uses = el("input", { type: "number", min: 1, max: 100, value: "1" }), expiry = choose(DAYS, "7"), error = el("p", { class: "error small" });
+    const why = linkNote(me);
     return [
+      why && el("div", { class: "card" }, el("div", { class: "row" }, icon("home"), why)),
       list.map((i) => {
         const spent = i.uses >= i.max_uses || (i.expires_at && i.expires_at < Date.now() / 1000);
         return el("div", { class: "card" }, el("div", { class: "row" }, el("strong", { class: "grow" }, i.note || "Invite"), spent && el("span", { class: "pill" }, "Used up or expired"),
           button("Remove", () => attempt(async () => { await del(`/admin/invites/${i.id}`); reload(); }), "danger")),
-        !spent && copyRow(`${linkBase(me)}/#join=${i.code}`, "Copy link"),
+        !spent && linkReady(me) && copyRow(`${linkBase(me)}/#join=${i.code}`, "Copy link"),
         el("div", { class: "muted small" }, `Code ${i.code}. Used ${i.uses} of ${i.max_uses}. ${i.expires_at ? `Expires ${fullDate(i.expires_at)}` : "Never expires"}.`));
       }),
       el("div", { class: "card" }, el("h3", {}, "Invite someone"), field("Note", note), el("div", { class: "row wrap" }, field("Storage limit in GB", quota), field("How many people", uses), field("Expires", expiry)), error,
@@ -256,7 +258,7 @@ export function settingsSections(me, refresh) {
     ];
   };
   const cloudName = async () => {
-    const name = el("input", { value: me.cloud_name, maxLength: 60 });
+    const me = await get("/me"), name = el("input", { value: me.cloud_name, maxLength: 60 });
     return [field("Name of this cloud", name), button("Save", () => attempt(async () => { await patch("/admin/settings", { name: name.value }); await refresh(); toast("Saved"); }), "primary"),
       el("h3", {}, "Your link"), el("p", { class: "muted" }, "Open it in any browser, or enter it in the desktop app."), copyRow(me.link),
       me.fingerprint && [el("h3", {}, "Certificate fingerprint"), el("p", { class: "muted" }, "Browsers warn about the certificate at home, because this cloud made it itself. If they show this fingerprint, it's yours."), el("p", { class: "small" }, me.fingerprint)]];
