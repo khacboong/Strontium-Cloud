@@ -181,7 +181,7 @@ def test_only_the_owner_at_the_server(cloud, home, owner, bob, outside):
     owner("POST", "/storage/move", 403, json={"folder": "/tmp"})  # another computer at home
 
 
-def test_everything_is_next_to_the_program(tmp_path, monkeypatch):
+def test_everything_is_beside_the_program(tmp_path, monkeypatch):
     project, profile = tmp_path / "project", tmp_path / "profile"
     project.mkdir()
     monkeypatch.delenv("STRONTIUM_HOME", raising=False)
@@ -191,8 +191,8 @@ def test_everything_is_next_to_the_program(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "user_folder", lambda: profile)
     monkeypatch.setattr(common.tempfile, "tempdir", None)
     common.own_temp()
-    assert common.tempfile.gettempdir() == str(project / "strontium-data" / "temp")
-    data = project / "strontium-data" / "server"
+    assert common.tempfile.gettempdir() == str(tmp_path / "project Data" / "temp")
+    data = tmp_path / "project Data" / "server"
     assert storage.find_data(None) == (data, False) and storage.earlier_cloud() is None
 
     (profile / "server").mkdir(parents=True)

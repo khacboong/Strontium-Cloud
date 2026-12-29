@@ -6,6 +6,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from strontium.server.context import Cloud
 from strontium.server.tls import ensure_certificate
 
 PASSWORD = "correct horse battery"
+os.environ["STRONTIUM_HOME"] = tempfile.mkdtemp(prefix="strontium-test-")  # never the cloud of whoever runs the tests
 
 
 class Api:

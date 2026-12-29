@@ -43,10 +43,11 @@ def project_folder() -> Path | None:
 def home_folder() -> Path:
     """Holds the server's files unless another folder was chosen, and the settings of the desktop app.
 
-    Next to the program, so that everything is on the disk that was chosen for it. GitHub never gets this folder.
+    Beside the program's folder, for example "F:/Strontium Data" for F:/Strontium. That is the disk which was chosen
+    for it, and replacing the program or putting it on GitHub never touches this folder.
     """
     project = project_folder()
-    return user_folder() if os.environ.get("STRONTIUM_HOME") or project is None else project / "strontium-data"
+    return user_folder() if os.environ.get("STRONTIUM_HOME") or project is None else project.with_name(f"{project.name} Data")
 
 
 def own_temp() -> None:

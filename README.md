@@ -305,13 +305,13 @@ What you should know:
 
 ## Backups, updates and problems
 
-**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you chose another one, that is `strontium-data/server` in the folder of Strontium Cloud. Settings and temporary files are in `strontium-data` too, so nothing fills up the system's disk. **Don't delete `strontium-data`: it is your cloud.** Git and GitHub ignore it.
+**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you chose another one, that is `server` in a folder right beside the one of Strontium Cloud, with the same name and `Data`: `F:\Strontium Data` for `F:\Strontium`. Settings and temporary files are there too, so nothing fills up the system's disk. **Don't delete the `Data` folder: it is your cloud.** If you move or rename the program's folder, do the same with this one.
 
 Up to version 0.0.3 the files were in `%LOCALAPPDATA%\StrontiumCloud\server` on Windows, `~/Library/Application Support/StrontiumCloud/server` on a Mac and `~/.local/share/strontium-cloud/server` on Linux. To go on with that cloud, run `./start.sh server --use-data FOLDER` once, and then move it with **Settings > Storage folder** if you like.
 
 Files are stored under their checksums, not their names, so restore the whole folder rather than single files. To use a restored folder, run `./start.sh server --use-data FOLDER`.
 
-**Update:** quit, run `git pull` or copy the new files into the folder, and start it again. Don't replace the whole folder with the new one, because `strontium-data` in it is your cloud.
+**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your files are in another folder and aren't touched.
 
 | Problem | What helps |
 | --- | --- |

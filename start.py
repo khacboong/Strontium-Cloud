@@ -326,7 +326,7 @@ def same_disk() -> dict[str, str]:
     """The packages need over a GB while they are unpacked, which the system's disk may not have."""
     if Path(tempfile.gettempdir()).stat().st_dev == HERE.stat().st_dev:
         return {}
-    folder = HERE / "strontium-data" / "temp"
+    folder = HERE.with_name(f"{HERE.name} Data") / "temp"
     folder.mkdir(parents=True, exist_ok=True)
     return {"TMP": str(folder), "TEMP": str(folder), "TMPDIR": str(folder), "PIP_NO_CACHE_DIR": "1"}
 
