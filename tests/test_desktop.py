@@ -685,6 +685,45 @@ def test_funnel_page_applies_and_shows_errors(window):
     wait(lambda: window.client.get("/admin/funnel")["access"] == "home")
 
 
+FAKE_NGROK = """#!/bin/sh
+sleep 1
+echo '{"addr":"http://localhost:8766","lvl":"info","msg":"started tunnel","name":"command_line","obj":"tunnels","url":"https://ada.ngrok-free.app"}'
+exec sleep 60
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for ngrok is a shell script")
+def test_invite_links_follow_the_tunnel(window, server, tools):
+    """The app is open the whole time, so it must not go on with the address from when it started."""
+    invite = server.post("/admin/invites", note="Bea")
+    page = window.settings
+    texts = lambda kind: " ".join(w.text() for w in page.findChildren(kind) if w.isVisible())  # noqa: E731
+    try:
+        window.open_settings("invites")
+        wait(lambda: f"{server.home_url}/#join={invite['code']}" in texts(QLineEdit))
+        assert "only work on your home network" in texts(QLabel)
+
+        fake = tools / "ngrok"
+        fake.write_text(FAKE_NGROK)
+        fake.chmod(0o755)
+        server.put("/admin/funnel", provider="ngrok", access="anyone")
+        window.open_settings("invites")
+        wait(lambda: "still starting" in texts(QLabel))
+        assert "#join=" not in texts(QLineEdit), "a home address would be sent to someone outside"
+        wait(lambda: server.get("/me")["funnel_state"] == "on")
+        window.open_settings("invites")
+        wait(lambda: f"https://ada.ngrok-free.app/#join={invite['code']}" in texts(QLineEdit))
+        assert "home network" not in texts(QLabel)
+
+        server.put("/admin/funnel", provider="custom", access="anyone", url="https://cloud.example.com")
+        wait(lambda: server.get("/me")["funnel_state"] == "on")
+        window.open_settings("invites")
+        wait(lambda: f"https://cloud.example.com/#join={invite['code']}" in texts(QLineEdit))
+    finally:
+        server.put("/admin/funnel", provider="custom", access="home")
+        server.delete(f"/admin/invites/{invite['id']}")
+
+
 def test_a_mistake_in_the_app_is_shown(window, monkeypatch):
     monkeypatch.setattr(sys, "excepthook", window.desktop.crashed)
     window.toast("Old", "Do it", lambda: window.not_there())

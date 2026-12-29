@@ -61,6 +61,24 @@ def link_base(me: dict) -> str:
     return me["funnel_url"] if me["funnel_access"] == "anyone" and me["funnel_url"] else me["link"]
 
 
+def link_note(me: dict) -> str:
+    """Why a link won't work for people outside. Empty when it does."""
+    if me["funnel_access"] == "home":
+        return "These links only work on your home network. To invite people from outside, turn on Funnel."
+    if me["funnel_access"] == "devices":
+        return "Funnel is set to My devices, so new people can't join from outside. Choose Anyone I share with under Funnel."
+    if me["funnel_url"]:
+        return ""
+    if me.get("funnel_state") == "starting":
+        return "The tunnel is still starting, so its links aren't ready yet. Open this page again in a moment."
+    return "The tunnel isn't working, so these links only work on your home network. Open Funnel to see the problem."
+
+
+def link_ready(me: dict) -> bool:
+    """While a tunnel starts, only the home address is known, and nobody should send that to someone outside."""
+    return bool(me["funnel_url"]) or me.get("funnel_state") != "starting"
+
+
 def act(pane: Pane, work: Callable, ok: Callable | None = None) -> None:
     """Run a change from a tab, then show its new state."""
 
@@ -117,11 +135,11 @@ def add_person(title: str, done: Callable[[str], None]) -> object:
     return row((name, 1), button(title, lambda: done(name.text())))
 
 
-def share_dialog(parent: QWidget, client: CloudClient, node: dict, me: dict, changed: Callable) -> None:
+def share_dialog(parent: QWidget, client: CloudClient, node: dict, changed: Callable) -> None:
     path = f"/nodes/{node['id']}"
 
     def load():
-        return client.get(f"{path}/sharing")
+        return {**client.get(f"{path}/sharing"), "me": client.get("/me")}  # the address may have changed since the app started
 
     def people(info):
         kind, name, role = chooser([("username", "Person"), ("group", "Group")]), text_input(), chooser(ROLES)
@@ -178,13 +196,16 @@ def share_dialog(parent: QWidget, client: CloudClient, node: dict, me: dict, cha
 
     def links(info):
         yield label("Anyone with the link can view and download, without an account.", "muted", wrap=True)
-        if not info["links_work_outside"]:
-            yield card(row(icon_label("home"), (label("Links only work on your home network right now. The owner can open them to everyone under Funnel.", wrap=True), 1)))
+        me = info["me"]
+        closed = "Links only work on your home network right now. The owner can open them to everyone under Funnel."
+        note = link_note(me) if info["links_work_outside"] else closed
+        if note:
+            yield card(row(icon_label("home"), (label(note, wrap=True), 1)))
         for k in info["links"]:
             ends = f"Expires {full_date(k['expires_at'])}" if k["expires_at"] else "Never expires"
             locked = "Password protected. " if k["has_password"] else ""
             remove = button("Remove link", lambda i=k["id"]: act(tab_links, lambda: client.delete(f"/links/{i}")), "danger")
-            yield card(copy_row(link_base(me) + k["path"]), row((label(f"{locked}Opened {k['views']} times. {ends}.", "muted", wrap=True), 1), remove))
+            yield card(copy_row(link_base(me) + k["path"]) if link_ready(me) else None, row((label(f"{locked}Opened {k['views']} times. {ends}.", "muted", wrap=True), 1), remove))
         password, expires = text_input(hint="No password"), chooser(DAYS, 30)
         create = button("Create link", lambda: act(tab_links, lambda p=password.text(), d=expires.currentData(): client.post(f"{path}/links", password=p, days=d)),
                         "primary", "link")  # fmt: skip

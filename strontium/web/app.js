@@ -174,7 +174,7 @@ function drawRail() {
   ui.rail.replaceChildren(el("img", { src: "/web/logo.svg", alt: "" }), ...rows, el("span", { class: "grow" }), entry("settings/install", "download", "Download app", "wide-only"), entry("settings", "gear", "Settings", "", me.waiting),
     avatar(me, "button", { type: "button", "aria-label": "Your account", onclick: (e) => {
       const r = e.currentTarget.getBoundingClientRect();
-      menu(r.right + 8, r.bottom, [["user", "Profile", () => { location.hash = "#/settings/profile"; }], ["phone", "Connect a phone", () => attempt(() => pairDialog(me))], "-", ["logout", "Sign out", signOut]]);
+      menu(r.right + 8, r.bottom, [["user", "Profile", () => { location.hash = "#/settings/profile"; }], ["phone", "Connect a phone", () => attempt(() => pairDialog())], "-", ["logout", "Sign out", signOut]]);
     } }));
 }
 async function signOut() { await attempt(() => post("/logout")); me = null; location.hash = ""; start(); }
@@ -481,7 +481,7 @@ function actionsFor(some) {
       ["trash", "Delete for good", async () => { if (await confirm("Delete for good?", `${single ? `“${n.name}”` : `${some.length} items`} can't be brought back after this.`, "Delete for good")) await change(async () => { for (const x of some) await del(`/nodes/${x.id}?forever=true`); }); }]];
   }
   return [
-    single && [n.kind === "folder" ? "folder" : "file", "Open", () => openNode(n)], single && can(n, "manager") && n.parent_id && ["share", "Share", () => shareDialog(n, me, () => refresh(true))],
+    single && [n.kind === "folder" ? "folder" : "file", "Open", () => openNode(n)], single && can(n, "manager") && n.parent_id && ["share", "Share", () => shareDialog(n, () => refresh(true))],
     ["download", "Download", () => downloadNodes(some)], canSaveAs && ["folder", "Download as…", () => downloadNodes(some, addDownloadAs)], "-",
     single && edit && ["edit", "Rename", () => rename(n)], edit && ["move", "Move", () => moveDialog(some)], single && ["copy", "Make a copy", () => change(() => post(`/nodes/${n.id}/copy`, { parent_id: can(n, "editor") && folder && can(folder, "editor") ? folder.id : me.root_id }), "Copied")],
     ["star", n.starred ? "Remove star" : "Add star", () => change(async () => { for (const x of some) await put(`/nodes/${x.id}/star`, { on: !n.starred }); })],
@@ -538,7 +538,7 @@ function openFile(n) {
   const files = sorted().filter((x) => x.kind === "file");
   preview = openPreview(files.includes(n) ? files : [n], n, {
     urls: nodeUrls, live: true, save: (node) => downloadNodes([node]), onclose: () => { preview = null; refresh(true); },
-    actions: (node, close) => [can(node, "manager") && iconButton("share", "Share", () => shareDialog(node, me)), iconButton("info", "Comments and details", () => { close(); picked = new Set([node.id]); showDetails = true; drawFiles(); drawDetails(); })].filter(Boolean),
+    actions: (node, close) => [can(node, "manager") && iconButton("share", "Share", () => shareDialog(node)), iconButton("info", "Comments and details", () => { close(); picked = new Set([node.id]); showDetails = true; drawFiles(); drawDetails(); })].filter(Boolean),
   });
 }
 
@@ -613,7 +613,7 @@ async function facts(n) {
     typeOf(n) === "photo" && el("div", { class: "thumb" }, el("img", { src: nodeUrls(n).thumb, alt: "" })),
     el("dl", { class: "facts" }, row("Kind", n.kind === "folder" ? "Folder" : n.mime), row("Size", n.kind === "file" && size(n.size)), row("Location", full.path.slice(0, -1).map((p) => p.name).join(" / ")),
       row("Changed", `${fullDate(n.modified_at)}${n.modified_by ? ` by ${n.modified_by}` : ""}`), row("Created", `${fullDate(n.created_at)}${n.created_by ? ` by ${n.created_by}` : ""}`), row("Your access", { viewer: "Can view", commenter: "Can comment", editor: "Can edit", manager: "Full access" }[n.role]), row("SHA-256", n.sha256)),
-    can(n, "manager") && n.parent_id && button("Share", () => shareDialog(n, me, () => refresh(true)), "", "share"),
+    can(n, "manager") && n.parent_id && button("Share", () => shareDialog(n, () => refresh(true)), "", "share"),
   ];
 }
 async function comments(n) {

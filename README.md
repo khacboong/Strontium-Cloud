@@ -196,7 +196,7 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 **Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account.
 
-**Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**.
+**Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. The link uses the address of the tunnel you picked under Funnel. If people outside can't use it, the page says why.
 
 **Storage limits:** every account gets 30 GB, including yours and accounts from before this limit existed. Under **Settings > People** you can change the standard limit for new accounts, or press **Manage** to change it for one person. An empty field means no limit. Earlier versions and the trash count too. Someone who is over the limit keeps all files, but can't upload more. Shared drives have no limit.
 

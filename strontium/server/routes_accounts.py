@@ -338,7 +338,7 @@ def get_me(request: Request, me: User = Depends(current_user)) -> dict:
     funnel = cloud.funnel
     return {
         **profile(cloud, me.id), "cloud_name": cloud.db.get_setting("name", "Strontium Cloud"),
-        "funnel_url": funnel.url, "funnel_access": funnel.access, "home_url": cloud.lan_url,
+        "funnel_url": funnel.url, "funnel_access": funnel.access, "funnel_state": funnel.state, "home_url": cloud.lan_url,
         "fingerprint": cloud.fingerprint,
         "link": funnel.url or cloud.lan_url or str(request.base_url).rstrip("/"),
         "session_id": me.session_id,
