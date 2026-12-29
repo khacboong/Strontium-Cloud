@@ -107,7 +107,7 @@ export function menu(x, y, entries) {
 addEventListener("pointerdown", (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
 addEventListener("keydown", (e) => {
   if (!openMenu) return;
-  if (e.key === "Escape") { closeMenu(); e.stopPropagation(); }
+  if (e.key === "Escape") { closeMenu(); e.stopImmediatePropagation(); } // or the preview below would close too
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     const all = [...openMenu.querySelectorAll("button")];
     const next = all.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);

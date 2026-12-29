@@ -85,7 +85,8 @@ class Files:
         self.blobs = data / "blobs"
         self.incoming = data / "incoming"
         self.thumbs = data / "thumbs"
-        for folder in (self.blobs, self.incoming, self.thumbs):
+        self.videos = data / "videos"
+        for folder in (self.blobs, self.incoming, self.thumbs, self.videos):
             folder.mkdir(parents=True, exist_ok=True)
         self._finishing: set[str] = set()
         self._finish_lock = threading.Lock()
@@ -526,6 +527,7 @@ class Files:
                     self.blob(sha).unlink(missing_ok=True)
                     for thumb in self.thumbs.glob(f"{sha}*"):
                         thumb.unlink(missing_ok=True)
+                    shutil.rmtree(self.videos / sha, ignore_errors=True)
                 except OSError:
                     pass  # Windows keeps open files. housekeeping() gets it later.
 

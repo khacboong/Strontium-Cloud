@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -34,7 +35,7 @@ from strontium.desktop import theme  # noqa: E402
 from strontium.desktop.config import Config  # noqa: E402
 from strontium.desktop.connect import split_link  # noqa: E402
 from strontium.desktop.files import natural  # noqa: E402
-from strontium.desktop.preview import Editor  # noqa: E402
+from strontium.desktop.preview import Editor, Player  # noqa: E402
 
 CLIENT = {"url": "", "cert": None, "fixed": False}
 
@@ -839,3 +840,49 @@ def test_download_goes_to_downloads_and_download_as_asks(window, tmp_path, monke
     next(a for a in window._actions([window.model.nodes[0]]) if a and a[1] == "Download as…")[2]()
     wait(lambda: (chosen / "b.txt").exists())
     assert asked == [str(downloads / "a.txt")] and (chosen / "b.txt").read_text() == "from the cloud"
+
+
+@pytest.fixture
+def film(window, server, tmp_path):
+    """A video of 12 seconds, open in the preview."""
+    from strontium.server.videos import find_ffmpeg
+
+    path = tmp_path / "film.mp4"
+    subprocess.run([find_ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=12", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-crf", "35", "-pix_fmt", "yuv420p", str(path)], check=True)  # fmt: skip
+    node = server.upload(path, parent_id=window.folder["id"])
+    window.go(window.folder["id"])
+    wait(lambda: names(window) == ["film.mp4"])
+    window.open(node)
+    return wait(lambda: window.preview and isinstance(window.preview.current, Player) and window.preview.current)
+
+
+def test_quality_and_speed_of_a_video(film):
+    def choose(button, text):
+        next(a for a in button.menu().actions() if a.text() == text).trigger()
+
+    assert [a.text() for a in film.qualities.menu().actions()] == ["Auto", "720p", "480p", "360p", "240p"]
+    assert film.qualities.text() == "Auto (720p)" and film.level is None  # the original, without converting it
+    wait(lambda: film.player.position() > 500)
+    choose(film.speeds, "2×")
+    assert film.player.playbackRate() == 2 and film.speeds.text() == "2×"
+    film._jump(6000)
+    choose(film.qualities, "360p")
+    wait(lambda: film.player.videoSink().videoSize().height() == 360 and film.player.position() > 6000)
+    assert film.qualities.text() == "360p" and film.player.playbackRate() == 2
+    choose(film.qualities, "720p")
+    assert film.level is None
+
+
+def test_auto_goes_down_until_the_lowest_quality(film, monkeypatch):
+    wait(lambda: film.player.position() > 300)
+    monkeypatch.setattr(film.player, "position", lambda: 300)  # it plays, but nothing arrives
+    monkeypatch.setattr("strontium.desktop.preview.LAG", 0)
+    monkeypatch.setattr("strontium.desktop.preview.LAG_AT_START", 0.1)
+    seen = []
+    wait(lambda: seen.append(film.level) or film.level == 240)
+    assert [q for i, q in enumerate(seen) if q and q != seen[i - 1]] == [480, 360, 240]
+    assert film.qualities.text() == "Auto (240p)"
+    film.pick(480)
+    film._check()
+    assert film.level == 480  # a chosen quality stays

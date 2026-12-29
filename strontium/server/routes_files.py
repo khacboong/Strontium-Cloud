@@ -502,6 +502,40 @@ def preview_response(cloud: Cloud, node: sqlite3.Row) -> Response:
     return FileResponse(path, media_type=mime, headers=headers)
 
 
+@router.get("/nodes/{node_id}/video")
+def video(node_id: str, request: Request, me: User = Depends(current_user)) -> dict:
+    cloud = cloud_of(request)
+    return cloud.videos.describe(video_of(cloud.files.need(me.id, node_id)))
+
+
+@router.get("/nodes/{node_id}/video/{name}")
+async def video_part(node_id: str, name: str, request: Request, me: User = Depends(current_user)) -> Response:
+    cloud = cloud_of(request)
+    return await video_response(cloud, request, await run_in_threadpool(cloud.files.need, me.id, node_id), name)
+
+
+def video_of(node: sqlite3.Row) -> str:
+    if not (node["mime"] or "").startswith("video/"):
+        raise CloudError(415, "This isn't a video.", "no_video")
+    return node["sha256"]
+
+
+async def video_response(cloud: Cloud, request: Request, node: sqlite3.Row, name: str, query: str = "") -> Response:
+    """all.m3u8 lists the qualities, 720.m3u8 the pieces of one, and 720-0.ts is the first piece."""
+    sha = video_of(node)
+    wanted = re.fullmatch(r"(all|\d{2,4})\.m3u8|(\d{2,4})-(\d{1,6})\.ts", name, re.ASCII)
+    if not wanted:
+        raise not_found()
+    if wanted[3]:
+        path = await cloud.videos.piece(sha, int(wanted[2]), int(wanted[3]), request.is_disconnected)
+        return FileResponse(path, media_type="video/mp2t")
+    if wanted[1] == "all":
+        text = await run_in_threadpool(cloud.videos.playlist, sha, query)
+    else:
+        text = await run_in_threadpool(cloud.videos.pieces, sha, int(wanted[1]), query)
+    return Response(text, media_type="application/vnd.apple.mpegurl")
+
+
 def zip_response(cloud: Cloud, request: Request, node_ids: list[str], name: str) -> Response:
     plan, start = cloud.files.zip_plan(node_ids), 0
     headers = {
