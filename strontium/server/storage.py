@@ -26,7 +26,7 @@ log = logging.getLogger("strontium")
 DATABASE = "strontium.db"
 MARK = "unfinished-move.txt"  # is in the new folder until everything has arrived
 FOLDER_NAME = "Strontium Cloud"
-OURS = ("blobs", "incoming", "thumbs", "apps", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
+OURS = ("blobs", "incoming", "thumbs", "videos", "apps", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
 SPARE = 500_000_000
 
 
@@ -104,8 +104,11 @@ def _digest(f) -> str:
 
 
 def folder_size(folder: Path) -> int:
+    """Without the converted videos, which come and go and aren't moved."""
     total = 0
     for name in OURS:
+        if name == "videos":
+            continue
         path = folder / name
         for p in path.rglob("*") if path.is_dir() else [path]:
             try:

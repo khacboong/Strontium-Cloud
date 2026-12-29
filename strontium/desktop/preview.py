@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
+    QActionGroup,
     QColor,
     QFont,
     QFontDatabase,
@@ -19,18 +22,20 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QSizePolicy,
     QSlider,
     QStackedLayout,
     QStyle,
     QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )  # fmt: skip
 
 from strontium import ot
-from strontium.client.api import CloudClient
+from strontium.client.api import ApiError, CloudClient
 from strontium.common import is_text_name
 
 from . import theme
@@ -78,8 +83,46 @@ class Picture(QWidget):
             self.update()
 
 
+SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+HIGHEST = 1080
+TICK = 0.25  # seconds between two looks at the progress
+LAG = 2.0  # seconds without progress, within LAG_WINDOW, that mean the connection is too slow
+LAG_WINDOW = 15.0
+LAG_AT_START = 6.0  # opening a video, or jumping to another place, takes longer on any connection
+
+
+def picker(name: str) -> QToolButton:
+    made = QToolButton()
+    made.setToolTip(name)
+    made.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    made.setCursor(Qt.CursorShape.PointingHandCursor)
+    made.setStyleSheet(
+        "QToolButton { color: #eef2f8; border: 1px solid #3a4356; padding: 5px 22px 5px 10px; }"
+        "QToolButton:hover, QToolButton:focus { background: #2a3140; }"
+    )
+    made.setMenu(QMenu(made))
+    return made
+
+
+def fill(menu: QMenu, choices: list[tuple[str, object]], chosen, pick) -> None:
+    """The entries of a picker, of which one is on."""
+    group = QActionGroup(menu)
+    for text, value in choices:
+        action = menu.addAction(text)
+        action.setCheckable(True)
+        action.setChecked(value == chosen)
+        group.addAction(action)
+        action.triggered.connect(lambda _=False, value=value: pick(value))
+
+
 class Player(QWidget):
-    def __init__(self, url: str, video: bool, failed):
+    """info: the qualities the server offers for a video, or None if there is only the original.
+
+    Auto begins with the original, or 1080p if that is higher. Each time playing stops because the connection
+    is too slow it goes on with the next lower quality, until it runs or the lowest one is reached.
+    """
+
+    def __init__(self, url: str, video: bool, failed, info: dict | None = None):
         super().__init__()
         from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
         from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -110,18 +153,103 @@ class Player(QWidget):
             picture.setPixmap(theme.pixmap("audio", "#58c0cf", 120))
             picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(picture, 1)
-        layout.addLayout(row(self.toggle, (self.slider, 1), self.time, volume))
+        self.url, self.failed, self.info = url, failed, info
+        self.auto, self.paused, self.speed, self.at = True, False, 1.0, 0
+        self.level: int | None = None  # None: the original
+        self.seen, self.began, self.stuck = -1, 0.0, []
+        self.speeds, self.qualities = picker("Speed"), picker("Quality")
+        self.qualities.setVisible(bool(info))
+        fill(self.speeds.menu(), [("Normal" if s == 1 else f"{s:g}×", s) for s in SPEEDS], 1.0, self.set_speed)
+        if info:
+            fill(self.qualities.menu(), [("Auto", None), *((f"{q}p", q) for q in info["qualities"])], None, self.pick)
+        layout.addLayout(row(self.toggle, (self.slider, 1), self.time, self.qualities, self.speeds, volume))
         self.player.durationChanged.connect(lambda d: self.slider.setRange(0, d))
         self.player.positionChanged.connect(self._moved)
-        self.slider.sliderMoved.connect(self.player.setPosition)
-        self.player.errorOccurred.connect(lambda *_: failed("This file can't be played on this computer."))
+        self.slider.sliderMoved.connect(self._jump)
+        self.player.errorOccurred.connect(self._error)
+        self.player.mediaStatusChanged.connect(self._status)
         self.player.playbackStateChanged.connect(self._state)
-        self.player.setSource(QUrl(url))
-        self.player.play()
+        self.watch = QTimer(self, interval=int(TICK * 1000))
+        self.watch.timeout.connect(self._check)
+        self.watch.start()
+        self.set_speed(1.0)
+        self._load(None if not info or info["quality"] <= HIGHEST else info["qualities"][0])
+
+    # ---- quality and speed ---------------------------------------------------------
+
+    def set_speed(self, speed: float) -> None:
+        self.speed = speed
+        self.player.setPlaybackRate(speed)
+        self.speeds.setText(f"{speed:g}×")
+
+    def pick(self, quality: int | None) -> None:
+        """None is Auto, which goes on with what is playing."""
+        self.auto = quality is None
+        if quality is not None and quality != self._now():
+            original = quality == self.info["quality"]  # the same size, and nothing has to be converted
+            self._load(None if original else quality)
+        self._name()
+
+    def _now(self) -> int:
+        return self.level or min(self.info["quality"], HIGHEST)
+
+    def _name(self) -> None:
+        if self.info:
+            self.qualities.setText(f"Auto ({self._now()}p)" if self.auto else f"{self._now()}p")
+
+    def _load(self, level: int | None) -> None:
+        """Go on at the same place in another quality."""
+        self.level, self.at = level, max(self.at, self.player.position())
+        self._start_over()
+        self.player.setSource(QUrl(self.url if level is None else f"{self.url.rsplit('/', 1)[0]}/{level}.m3u8"))
+        self.player.setPlaybackRate(self.speed)
+        self._name()
+        self.player.pause() if self.paused else self.player.play()  # a stopped player would forget the place
+
+    def _status(self, status) -> None:
+        kinds = self.player.MediaStatus
+        ready = status in (kinds.LoadedMedia, kinds.BufferingMedia, kinds.BufferedMedia)
+        if ready and self.at and self.player.playbackState() != self.player.PlaybackState.StoppedState:
+            at, self.at = self.at, 0
+            self.player.setPosition(at)
+
+    def _error(self, *_) -> None:
+        if self.level is not None and self.info["quality"] <= HIGHEST:  # the server couldn't convert it after all
+            self.info, self.auto = None, False
+            self.qualities.hide()
+            QTimer.singleShot(0, self, lambda: self._load(None))
+        elif self.level is None and self.info:
+            QTimer.singleShot(0, self, lambda: self._load(self.info["qualities"][0]))
+        else:
+            self.failed("This file can't be played on this computer.")
+
+    def _start_over(self) -> None:
+        """Give it time to load. began is 0 until it moves."""
+        self.began, self.stuck, self.opened = 0.0, [], time.monotonic()
+
+    def _check(self) -> None:
+        """Has it stopped although it should be playing? Many short stops count like a long one."""
+        position, now = self.player.position(), time.monotonic()
+        moved, self.seen = position != self.seen, position
+        if self.paused or self.player.mediaStatus() == self.player.MediaStatus.EndOfMedia:
+            self.opened = now
+            return
+        if moved and not self.at:
+            self.began = self.began or now
+        elif self.began:
+            self.stuck = [t for t in self.stuck if now - t < LAG_WINDOW] + [now]
+        lagging = len(self.stuck) * TICK > LAG if self.began else now - self.opened > LAG_AT_START
+        lower = [q for q in self.info["qualities"] if q < self._now()] if self.info and self.auto else []
+        if lagging and lower:
+            self._load(lower[0])
+
+    def _jump(self, ms: int) -> None:
+        self._start_over()
+        self.player.setPosition(ms)
 
     def _toggle(self) -> None:
-        playing = self.player.playbackState() == self.player.PlaybackState.PlayingState
-        self.player.pause() if playing else self.player.play()
+        self.paused = self.player.playbackState() == self.player.PlaybackState.PlayingState
+        self.player.pause() if self.paused else self.player.play()
 
     def _state(self, state) -> None:
         if state == self.player.PlaybackState.PlayingState:
@@ -136,6 +264,7 @@ class Player(QWidget):
         self.time.setText(" / ".join(clock))
 
     def close_media(self) -> None:
+        self.watch.stop()
         self.player.stop()
         self.player.setSource(QUrl())
 
@@ -424,8 +553,10 @@ class Preview(QWidget):
         base = f"/nodes/{node['id']}"
         if kind == "photo":
             self._fetch(lambda: self.client.bytes(f"{base}/thumb", size=1600), self._show_picture)
-        elif kind in ("video", "audio"):
-            self._put(Player(self.media.url(node), kind == "video", lambda text: QTimer.singleShot(0, self, lambda: self._say(text))))
+        elif kind == "video":
+            self._fetch(lambda: self._qualities(node), self._play)
+        elif kind == "audio":
+            self._play(None)
         elif kind == "pdf":
             self._fetch(lambda: self.client.bytes(f"{base}/content"), self._show_pdf)
         elif is_text_name(node["name"]):
@@ -437,6 +568,16 @@ class Preview(QWidget):
             self._fetch(lambda: self.client.send("GET", f"/api{base}/preview", timeout=120).content, self._show_document)
         else:
             self._say("There is no preview for this kind of file.")
+
+    def _qualities(self, node: dict) -> dict | None:
+        try:
+            return self.client.get(f"/nodes/{node['id']}/video")
+        except ApiError:  # an older server, or a file that only plays as it is
+            return None
+
+    def _play(self, info: dict | None) -> None:
+        failed = lambda text: QTimer.singleShot(0, self, lambda: self._say(text))  # noqa: E731
+        self._put(Player(self.media.url(self.node), type_of(self.node) == "video", failed, info))
 
     def _show_picture(self, data: bytes) -> None:
         image = QPixmap()

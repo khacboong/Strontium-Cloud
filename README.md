@@ -16,6 +16,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - [Let people sign in with Google or Microsoft](#let-people-sign-in-with-google-or-microsoft)
 - [Send two-factor codes by email](#send-two-factor-codes-by-email)
 - [Select, move and download](#select-move-and-download)
+- [Watch videos](#watch-videos)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
 - [Security](#security)
@@ -28,6 +29,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Uploads and downloads that you can pause, resume and stop, with size, percentage, speed and time left
 - Folder tree with drag and drop, list and card views, search, stars, trash with 30 days to restore
 - Previews for photos, videos, music, PDFs, Office files, text and code
+- Videos in up to 1080p that switch to a lower quality by themselves when the connection is slow, and a choice of quality and speed
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
 - Accounts with 30 GB each (you can change it), sign-up with your approval, sign-in with Google or Microsoft, two-factor login with an app or by email, and groups, plus shared drives
@@ -250,6 +252,15 @@ After that, everyone finds **Use email** under **Settings > Password and securit
 
 In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A web page can't see the folders of your computer, so it can't show a full path. Chrome and Edge let you change where a download of up to 500 MB is saved. Safari and Firefox always use the browser's own download folder. Uploads show and change their path in every browser. A paused download is lost when you close the page or quit the app.
 
+## Watch videos
+
+Open a video and use the two buttons next to its name in the browser, or below the video in the desktop app:
+
+- **Quality:** Auto, or a fixed one from 1080p down to 240p. Auto starts with the best quality up to 1080p. When the connection can't keep up, it goes down until the video runs smoothly or the lowest quality is reached. In the browser it also goes up again when the connection gets better.
+- **Speed:** from 0.5× to 2×.
+
+Your file is never changed. The server's computer makes the other qualities with ffmpeg while you watch, which keeps its processor busy. They are kept in the storage folder for next time, in `videos`, and use at most 5 GB, or a tenth of the free space if that is less. The oldest go first. Videos in formats that browsers can't play, such as HEVC and most MKV files, are converted too.
+
 ## Reach it from anywhere with Funnel
 
 Funnel opens an encrypted tunnel, so you don't change anything on your router. It's off until the owner turns it on under **Settings > Funnel**.
@@ -321,7 +332,8 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | "Port 8765 is already in use" | It is already running. Look in the tray. If another program uses the port, start with another one: `./start.sh server --port 9000`. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
 | Someone lost their two-factor phone or mailbox | They can use a backup code, or the owner turns it off under **Settings > People > Manage**. |
-| HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
+| HEIC or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
+| A video stops again and again | Leave the quality on **Auto**, or choose a lower one. If that doesn't help either, the server's computer may be too slow to convert it: other qualities are made while you watch. |
 
 **When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.
 
@@ -350,4 +362,4 @@ ruff check .
 | `strontium/client` | Connection, checked transfers, sync and photo backup |
 | `strontium/desktop` | The PySide6 app |
 
-[MIT license](LICENSE)
+[MIT license](LICENSE). `strontium/web/hls.js` is [hls.js](https://github.com/video-dev/hls.js) 1.7.5, under the Apache License 2.0.

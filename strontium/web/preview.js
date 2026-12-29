@@ -2,12 +2,13 @@
 import { get } from "./api.js";
 import { LiveText, moveCursor, toIndex, toPos } from "./ot.js";
 import { el, icon, iconButton, typeIcon, typeOf } from "./ui.js";
+import { mediaPlayer } from "./video.js";
 
 const COLORS = ["#c2387d", "#17834f", "#c2710c", "#8a46c9", "#0d8192", "#cf3737"];
 const TEXT = /\.(txt|md|markdown|log|csv|tsv|jsonl?|xml|html?|css|scss|m?js|jsx|tsx?|py|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|swift|lua|luau|sh|bash|zsh|ps1|bat|cmd|sql|ya?ml|toml|ini|cfg|conf|tex|srt|vtt|r|dart|vue|svelte|ipynb|gitignore)$/i;
 const BROWSER_IMAGES = /^image\/(jpeg|png|gif|webp|avif|bmp)$/;
 
-/** urls: {content, download, thumb, preview} for a node. live: whether text opens in the shared editor.
+/** urls: {content, download, thumb, preview, video} for a node. live: whether text opens in the shared editor.
  * save: called for a download, instead of the browser's own. */
 export function openPreview(nodes, start, { urls, live = false, save, actions = () => [], onclose }) {
   let index = nodes.indexOf(start), cleanup = () => {};
@@ -53,10 +54,10 @@ export function openPreview(nodes, start, { urls, live = false, save, actions = 
       image.onerror = () => none("This picture can't be shown.");
       put(image);
     } else if (type === "video" || type === "audio") {
-      const player = el(type, { src: link.content, controls: true, autoplay: true });
-      player.onerror = () => none(`This browser can't play this ${type === "video" ? "video" : "audio"} format.`);
-      cleanup = () => { player.pause(); player.removeAttribute("src"); player.load(); };
-      put(player);
+      const media = mediaPlayer(type, link, () => { cleanup(); cleanup = () => {}; none(`This browser can't play this ${type === "video" ? "video" : "audio"} format.`); });
+      cleanup = () => { media.stop(); media.tools.forEach((tool) => tool.remove()); };
+      tools.prepend(...media.tools);
+      put(media.player);
     } else if (type === "pdf") {
       put(el("iframe", { src: link.content, title: node.name }));
     } else if (TEXT.test(node.name)) {
@@ -124,5 +125,6 @@ function editor(node, put, none) {
 export const nodeUrls = (node) => ({
   content: `/api/nodes/${node.id}/content`, download: node.kind === "folder" ? `/api/zip?ids=${node.id}` : `/api/nodes/${node.id}/content?download=true`,
   thumb: `/api/nodes/${node.id}/thumb?v=${(node.sha256 || "").slice(0, 8)}&`, preview: `/api/nodes/${node.id}/preview`,
+  video: (part) => `/api/nodes/${node.id}/video${part}`,
 });
 export const freshNode = (id) => get(`/nodes/${id}`);

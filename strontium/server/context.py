@@ -19,6 +19,7 @@ from .live import LiveDocs
 from .logins import Flows
 from .mail import MailCodes
 from .storage import Mover
+from .videos import Videos
 
 SESSION_DAYS = 90
 COOKIE = "strontium"
@@ -37,6 +38,7 @@ class Cloud:
         self.db = Database(data / "strontium.db")
         self._standard_quota()
         self.files = Files(self.db, data)
+        self.videos = Videos(self.files)
         self.funnel = Funnel(self.db, funnel_port)
         self.live = LiveDocs(self)
         self.throttle = security.Throttle(limit=10, window=300)
@@ -64,6 +66,7 @@ class Cloud:
 
     def close(self) -> None:
         self.funnel.stop()
+        self.videos.close()
         self.db.close()
 
     def throttle_check(self, *keys: str) -> None:

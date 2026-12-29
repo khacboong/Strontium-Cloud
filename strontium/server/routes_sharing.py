@@ -10,12 +10,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Request, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import security
 from .context import Cloud, User, client_ip, cloud_of, current_user, need_open, via_funnel
 from .db import new_id, now
 from .files import ROLES, CloudError, not_found
-from .routes_files import one, preview_response, serve, thumb_response, zip_response
+from .routes_files import one, preview_response, serve, thumb_response, video_of, video_response, zip_response
 from .routes_people import find_person
 
 router = APIRouter(prefix="/api")
@@ -327,3 +328,16 @@ def public_thumb(token: str, request: Request, node: str | None = None, size: in
 def public_preview(token: str, request: Request, node: str | None = None) -> Response:
     cloud = cloud_of(request)
     return preview_response(cloud, linked_node(cloud, open_link(request, token), node))
+
+
+@router.get("/public/{token}/video")
+def public_video(token: str, request: Request, node: str | None = None) -> dict:
+    cloud = cloud_of(request)
+    return cloud.videos.describe(video_of(linked_node(cloud, open_link(request, token), node)))
+
+
+@router.get("/public/{token}/video/{name}")
+async def public_video_part(token: str, name: str, request: Request, node: str | None = None) -> Response:
+    cloud = cloud_of(request)
+    item = await run_in_threadpool(lambda: linked_node(cloud, open_link(request, token), node))
+    return await video_response(cloud, request, item, name, f"?node={item['id']}")

@@ -24,6 +24,7 @@ dependencies = [
     "mammoth>=1.8",
     "openpyxl>=3.1",
     "python-pptx>=1.0",
+    "imageio-ffmpeg>=0.6",  # brings ffmpeg along, for smaller versions of videos
     # shared by the desktop app
     "httpx>=0.27",
     "certifi",
