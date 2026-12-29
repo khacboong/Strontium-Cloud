@@ -157,12 +157,18 @@ def mailbox(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def server(tmp_path_factory, mailbox):
+def tools(tmp_path_factory):
+    """A folder where the server looks for programs such as ngrok."""
+    return tmp_path_factory.mktemp("tools")
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory, mailbox, tools):
     port, funnel = free_port(), free_port()
     data = tmp_path_factory.mktemp("server")
     command = [sys.executable, "-m", "strontium.server", "--data", str(data), "--host", "127.0.0.1", "--port", str(port),
                "--funnel-port", str(funnel)]  # fmt: skip
-    process = subprocess.Popen(command, env={**os.environ, "SSL_CERT_FILE": mailbox.cert})
+    process = subprocess.Popen(command, env={**os.environ, "SSL_CERT_FILE": mailbox.cert, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
     address = f"https://127.0.0.1:{port}"
     for _ in range(100):
         try:

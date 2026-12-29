@@ -15,6 +15,16 @@ export const copyRow = (text, label = "Copy") => el("div", { class: "row" }, el(
 
 /** The address other people should use: Funnel when it's on, else the home network. */
 export const linkBase = (me) => (me.funnel_access === "anyone" && me.funnel_url) || me.link;
+/** While a tunnel starts, only the home address is known, and nobody should send that to someone outside. */
+export const linkReady = (me) => !!me.funnel_url || me.funnel_state !== "starting";
+/** Why a link won't work for people outside. Empty when it does. */
+export const linkNote = (me) => {
+  if (me.funnel_access === "home") return "These links only work on your home network. To invite people from outside, turn on Funnel.";
+  if (me.funnel_access === "devices") return "Funnel is set to My devices, so new people can't join from outside. Choose Anyone I share with under Funnel.";
+  if (me.funnel_url) return "";
+  if (me.funnel_state === "starting") return "The tunnel is still starting, so its links aren't ready yet. Open this page again in a moment.";
+  return "The tunnel isn't working, so these links only work on your home network. Open Funnel to see the problem.";
+};
 
 function tabs(entries, first = 0) {
   const bar = el("div", { class: "tabs", role: "tablist" }), pane = el("div", { class: "col" });
@@ -41,7 +51,7 @@ export function addPerson(label, work) {
   return [el("div", { class: "row" }, name, button(label, add)), error];
 }
 
-export function shareDialog(node, me, onclose) {
+export function shareDialog(node, onclose) {
   const people = async (reload) => {
     const info = await get(`/nodes/${node.id}/sharing`), error = el("p", { class: "error small" });
     const name = el("input", { class: "grow", autocomplete: "off", autocapitalize: "none", spellcheck: false });
@@ -81,20 +91,20 @@ export function shareDialog(node, me, onclose) {
     ];
   };
   const links = async (reload) => {
-    const info = await get(`/nodes/${node.id}/sharing`);
+    const [info, me] = await Promise.all([get(`/nodes/${node.id}/sharing`), get("/me")]); // the address may have changed since the page opened
     const expiry = choose(DAYS, "30"), password = el("input", { type: "text", placeholder: "No password", autocomplete: "off" }), error = el("p", { class: "error small" });
+    const note = info.links_work_outside ? linkNote(me) : "Links only work on your home network right now. The owner can open them to everyone under Funnel.";
     return [
       el("p", { class: "muted" }, "Anyone with the link can view and download, without an account."),
-      !info.links_work_outside && el("div", { class: "card" }, el("div", { class: "row" }, icon("home"),
-        "Links only work on your home network right now. The owner can open them to everyone under Funnel.")),
-      info.links.map((l) => el("div", { class: "card" }, copyRow(linkBase(me) + l.path),
+      note && el("div", { class: "card" }, el("div", { class: "row" }, icon("home"), note)),
+      info.links.map((l) => el("div", { class: "card" }, linkReady(me) && copyRow(linkBase(me) + l.path),
         el("div", { class: "row muted small" }, el("span", { class: "grow" },
           `${l.has_password ? "Password protected. " : ""}Opened ${l.views} times. ${l.expires_at ? `Expires ${fullDate(l.expires_at)}` : "Never expires"}.`),
         button("Remove link", () => attempt(async () => { await del(`/links/${l.id}`); reload(); }), "danger")))),
       el("div", { class: "card" }, el("h3", {}, "New link"), el("div", { class: "row wrap" }, field("Password", password), field("Expires", expiry)), error,
         button("Create link", () => attempt(async () => {
           const made = await post(`/nodes/${node.id}/links`, { password: password.value, days: days(expiry.value) });
-          await copyText(linkBase(me) + made.path);
+          if (linkReady(me)) await copyText(linkBase(me) + made.path);
           reload();
         }, error), "primary", "link")),
     ];
@@ -121,8 +131,8 @@ export function driveDialog(drive, me, onclose) {
 
 // ---- profile ---------------------------------------------------------------
 
-export async function pairDialog(me) {
-  const made = await post("/me/pair"), url = me.link + made.path;
+export async function pairDialog() {
+  const [me, made] = await Promise.all([get("/me"), post("/me/pair")]), url = me.link + made.path;
   dialog("Connect a phone", [
     el("p", {}, "Scan this with the camera of your phone. It opens Strontium Cloud already signed in to your account."), await qrImage(url), copyRow(url),
     el("p", { class: "muted small" }, `Works once, for ${made.minutes} minutes. Don't send it to anyone else.`,

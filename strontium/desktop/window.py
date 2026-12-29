@@ -742,14 +742,18 @@ class Window(QMainWindow):
         ], at or self.new.mapToGlobal(QPoint(self.new.width() - 220, self.new.height() + 4)))  # fmt: skip
 
     def _account_menu(self) -> None:
-        me = self.me
         items = [
             ("user", "Profile", self.open_settings), ("phone", "Connect a phone", lambda: dialogs.pair_dialog(self, self.client)), "-",
             ("home", "Open in the browser", lambda: QDesktopServices.openUrl(self.browser_link())),
-            ("link", "Copy link to this cloud", lambda: (copy_text(me["link"]), self.toast("Link copied"))), "-",
+            ("link", "Copy link to this cloud", self.copy_link), "-",
             ("logout", "Sign out", self.sign_out), ("close", "Quit", self.quit_wanted.emit),
         ]  # fmt: skip
         drop_menu(self, items, self.face.mapToGlobal(QPoint(self.face.width() + 6, -170)))
+
+    def copy_link(self) -> None:
+        """Asks for the address first, because it changes when the owner picks another tunnel."""
+        run(self, lambda: self.client.get("/me"), lambda me: (copy_text(me["link"]), self.toast("Link copied")),
+            lambda error: self.toast(message_of(error)))  # fmt: skip
 
     def browser_link(self) -> str:
         """On the server's own computer, plain localhost works without a certificate warning."""
@@ -765,7 +769,7 @@ class Window(QMainWindow):
         run(self, lambda: self.client.post("/logout"), lambda _: self.signed_out.emit(), lambda _: self.signed_out.emit())
 
     def share(self, node: dict) -> None:
-        dialogs.share_dialog(self, self.client, node, self.me, self.refresh)
+        dialogs.share_dialog(self, self.client, node, self.refresh)
 
     def rename(self, node: dict) -> None:
         def done(name: str) -> None:
