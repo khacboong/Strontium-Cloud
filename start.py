@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 import webbrowser
@@ -321,6 +322,15 @@ def has(python: Path, module: str) -> bool:
     return subprocess.run([str(python), "-c", code], cwd=HERE, capture_output=True).returncode == 0
 
 
+def same_disk() -> dict[str, str]:
+    """The packages need over a GB while they are unpacked, which the system's disk may not have."""
+    if Path(tempfile.gettempdir()).stat().st_dev == HERE.stat().st_dev:
+        return {}
+    folder = HERE.with_name(f"{HERE.name} Data") / "temp"
+    folder.mkdir(parents=True, exist_ok=True)
+    return {"TMP": str(folder), "TEMP": str(folder), "TMPDIR": str(folder), "PIP_NO_CACHE_DIR": "1"}
+
+
 def install(python: Path, mode: str, done: dict) -> None:
     """Runs again after an update, and when the app is used for the first time after the server."""
     wanted = hashlib.sha256((HERE / "pyproject.toml").read_bytes()).hexdigest()
@@ -329,7 +339,7 @@ def install(python: Path, mode: str, done: dict) -> None:
     say("Installing what Strontium Cloud needs. The first time takes a few minutes.")
     package = f"{HERE}{EXTRAS[mode]}"
     # Not quiet, so that everyone can see that it's still busy.
-    if run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-e", package], PYTHONWARNINGS="ignore"):
+    if run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-e", package], PYTHONWARNINGS="ignore", **same_disk()):
         if mode == "app" and done.get(mode) == wanted and has(python, "PySide6"):  # only the build tool is missing
             say("That didn't work, but Strontium Cloud can start without it. It tries again at the next start.")
             return

@@ -9,8 +9,9 @@ import time
 import pytest
 from conftest import PASSWORD, free_port
 
+from strontium import common
 from strontium.client.api import ApiError, CloudClient, probe
-from strontium.server import storage
+from strontium.server import files, storage
 from strontium.server.db import Database
 
 
@@ -178,3 +179,44 @@ def test_only_the_owner_at_the_server(cloud, home, owner, bob, outside):
     assert outside.get("/api/storage").status_code in (401, 403)
     assert owner("GET", "/storage")["here"] is False
     owner("POST", "/storage/move", 403, json={"folder": "/tmp"})  # another computer at home
+
+
+def test_everything_is_beside_the_program(tmp_path, monkeypatch):
+    project, profile = tmp_path / "project", tmp_path / "profile"
+    project.mkdir()
+    monkeypatch.delenv("STRONTIUM_HOME", raising=False)
+    monkeypatch.delenv("STRONTIUM_DATA", raising=False)
+    monkeypatch.setattr(common, "project_folder", lambda: project)
+    for module in (common, storage):
+        monkeypatch.setattr(module, "user_folder", lambda: profile)
+    monkeypatch.setattr(common.tempfile, "tempdir", None)
+    common.own_temp()
+    assert common.tempfile.gettempdir() == str(tmp_path / "project Data" / "temp")
+    data = tmp_path / "project Data" / "server"
+    assert storage.find_data(None) == (data, False) and storage.earlier_cloud() is None
+
+    (profile / "server").mkdir(parents=True)
+    Database(profile / "server" / "strontium.db").close()
+    assert storage.earlier_cloud() == profile / "server"  # it isn't silently left behind
+    data.mkdir()
+    Database(data / "strontium.db").close()
+    assert storage.earlier_cloud() is None
+    storage.use_data(profile / "server")
+    assert storage.find_data(None) == (profile / "server", False)
+    monkeypatch.setattr(common, "project_folder", lambda: None)  # a built app
+    assert common.home_folder() == profile
+
+
+def test_a_finished_upload_needs_no_second_room(owner, cloud, monkeypatch):
+    """The file is on the disk already when it is finished, so only its size once has to fit."""
+    size = 3_000_000
+    free = {"now": files.FREE_SPACE_RESERVE + size + 1000}
+    monkeypatch.setattr(files.shutil, "disk_usage", lambda _: type("Usage", (), {"free": free["now"]}))
+    content = os.urandom(size)
+    root = owner.me["root_id"]
+    started = owner("POST", "/uploads", json={"parent_id": root, "name": "film.mov", "size": size})
+    owner("PUT", f"/uploads/{started['id']}?offset=0", content=content)
+    free["now"] -= size
+    done = owner("POST", f"/uploads/{started['id']}/finish", json={"sha256": storage.hashlib.sha256(content).hexdigest()})
+    assert done["size"] == size
+    owner("POST", "/uploads", 507, json={"parent_id": root, "name": "next.mov", "size": size})  # it says so before the upload

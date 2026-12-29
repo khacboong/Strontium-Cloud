@@ -7,6 +7,7 @@ addresses that contain a random secret.
 
 from __future__ import annotations
 
+import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,13 +26,15 @@ class MediaProxy:
             protocol_version = "HTTP/1.1"
 
             def do_GET(self) -> None:
-                item = proxy.items.get(self.path.split("/")[1]) if self.path.count("/") else None
-                if item is None:
+                secret, _, part = self.path[1:].partition("/")
+                item = proxy.items.get(secret)
+                if item is None or not (part.startswith("media.") or re.fullmatch(r"\d+(\.m3u8|-\d+\.ts)", part)):
                     self.send_error(404)
                     return
+                what = "content" if part.startswith("media.") else f"video/{part}"
                 headers = {"Range": self.headers["Range"]} if self.headers["Range"] else {}
                 try:
-                    answer = client.send("GET", f"/api/nodes/{item[0]}/content", headers=headers, stream=True)
+                    answer = client.send("GET", f"/api/nodes/{item[0]}/{what}", headers=headers, stream=True)
                 except ApiError as e:
                     self.send_error(e.status or 502)
                     return
@@ -61,6 +64,7 @@ class MediaProxy:
         threading.Thread(target=self.server.serve_forever, daemon=True, name="media").start()
 
     def url(self, node: dict) -> str:
+        """The original. With 720.m3u8 instead of the last part, it is the video in that quality."""
         secret = secrets.token_urlsafe(24)
         self.items[secret] = (node["id"], node["name"])
         ext = node["name"].rsplit(".", 1)[-1] if "." in node["name"] else "bin"

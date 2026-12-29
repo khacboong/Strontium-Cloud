@@ -17,14 +17,14 @@ from pathlib import Path
 
 import uvicorn
 
-from strontium.common import fingerprint
+from strontium.common import fingerprint, own_temp
 
 from . import security
 from .app import Gate, create_app
 from .context import Cloud
 from .files import CloudError
 from .routes_accounts import check_password_rules, clear_2fa
-from .storage import Mover, find_data, use_data
+from .storage import Mover, earlier_cloud, find_data, use_data
 from .tls import ensure_certificate
 
 log = logging.getLogger("strontium")
@@ -203,6 +203,7 @@ def main() -> None:
         for host, port in ports:
             if not port_is_free(host, port):
                 sys.exit(f"Port {port} is already in use. Is Strontium Cloud already running? Try --port or --funnel-port.")
+    own_temp()
     mover = Mover(data, fixed)
     if args.move_data:
         move_data(mover, args.move_data)
@@ -213,6 +214,10 @@ def main() -> None:
         mover.cancel()
         cloud.stop()
 
+    earlier = None if fixed else earlier_cloud()
+    if earlier:
+        log.info("This is a new, empty cloud. Your cloud from before is still in %s", earlier)
+        log.info("To go on with that one, stop this and start it once with: server --use-data \"%s\"", earlier)
     cloud = Cloud(data, args.port, args.funnel_port, not args.no_https)
     if args.reset_owner:
         reset_owner(cloud)

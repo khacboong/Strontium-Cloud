@@ -7,6 +7,7 @@ const token = location.pathname.split("/").pop(), base = `/public/${encodeURICom
 const urls = (n) => ({
   content: `/api${base}/content?node=${n.id}`, download: `/api${base}/content?node=${n.id}&download=true`,
   thumb: `/api${base}/thumb?node=${n.id}&`, preview: `/api${base}/preview?node=${n.id}`,
+  video: (part) => `/api${base}/video${part}?node=${n.id}`,
 });
 const gate = (...inner) => document.body.replaceChildren(el("main", { class: "gate" }, el("form", { onsubmit: (e) => e.preventDefault() }, el("img", { src: "/web/logo.svg", alt: "" }), ...inner)));
 

@@ -6,6 +6,7 @@ import hashlib
 import os
 import ssl
 import sys
+import tempfile
 from pathlib import Path
 
 TEXT_EXT = set(
@@ -33,8 +34,32 @@ def fingerprint(pem: str) -> str:
     return " ".join(raw[i : i + 4] for i in range(0, 32, 4))
 
 
+def project_folder() -> Path | None:
+    """The folder with start.py. A built app has none, and neither has a package that was installed without the project."""
+    folder = Path(__file__).resolve().parent.parent
+    return None if getattr(sys, "frozen", False) or not (folder / "start.py").is_file() else folder
+
+
 def home_folder() -> Path:
-    """Holds the settings of the desktop app, and the server's files unless they were moved."""
+    """Holds the server's files unless another folder was chosen, and the settings of the desktop app.
+
+    Beside the program's folder, for example "F:/Strontium Data" for F:/Strontium. That is the disk which was chosen
+    for it, and replacing the program or putting it on GitHub never touches this folder.
+    """
+    project = project_folder()
+    return user_folder() if os.environ.get("STRONTIUM_HOME") or project is None else project.with_name(f"{project.name} Data")
+
+
+def own_temp() -> None:
+    """Temporary files can be as large as an uploaded folder, so they belong on the same disk."""
+    if project_folder():
+        folder = home_folder() / "temp"
+        folder.mkdir(parents=True, exist_ok=True)
+        tempfile.tempdir = str(folder)
+
+
+def user_folder() -> Path:
+    """The usual place on this system, for built apps and the key that signs them."""
     if os.environ.get("STRONTIUM_HOME"):
         return Path(os.environ["STRONTIUM_HOME"])
     if sys.platform == "win32":

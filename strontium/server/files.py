@@ -85,7 +85,8 @@ class Files:
         self.blobs = data / "blobs"
         self.incoming = data / "incoming"
         self.thumbs = data / "thumbs"
-        for folder in (self.blobs, self.incoming, self.thumbs):
+        self.videos = data / "videos"
+        for folder in (self.blobs, self.incoming, self.thumbs, self.videos):
             folder.mkdir(parents=True, exist_ok=True)
         self._finishing: set[str] = set()
         self._finish_lock = threading.Lock()
@@ -264,11 +265,12 @@ class Files:
             self.log(node_id, user_id, "created")
         return node_id
 
-    def check_quota(self, drive_id: str, extra: int) -> None:
+    def check_quota(self, drive_id: str, extra: int, on_disk: bool = False) -> None:
+        """on_disk: the bytes are already in the storage folder, so only the limit of the drive counts them."""
         quota = self.db.one("SELECT quota FROM drives WHERE id=?", drive_id)["quota"]
         if quota is not None and self.drive_used(drive_id) + extra > quota:
             raise CloudError(413, "There isn't enough storage left. Empty the trash, delete old files, or ask the owner of this cloud for more.", "quota")
-        self.check_disk(extra)
+        self.check_disk(0 if on_disk else extra)
 
     def check_disk(self, extra: int) -> None:
         if shutil.disk_usage(self.blobs).free < extra + FREE_SPACE_RESERVE:
@@ -313,7 +315,7 @@ class Files:
                     c.execute("UPDATE nodes SET modified_at=? WHERE id=?", (modified, node_id))
                 source.unlink(missing_ok=True)
                 return node_id
-            self.check_quota(node["drive_id"], size) if count_quota else self.check_disk(size)
+            self.check_quota(node["drive_id"], size, on_disk=True) if count_quota else self.check_disk(0)
 
             # Inside the transaction, so cleanup can't remove a blob we are about to reuse.
             target = self.blob(sha)
@@ -367,7 +369,7 @@ class Files:
                 raise not_found()
             if old["number"] == node["version"]:
                 return
-            self.check_quota(node["drive_id"], old["size"])
+            self.check_quota(node["drive_id"], old["size"], on_disk=True)
             new = self.db.one("SELECT MAX(number)+1 AS n FROM versions WHERE node_id=?", node_id)["n"]
             t = now()
             c.execute(
@@ -418,7 +420,7 @@ class Files:
                 ids = self._all_below(node_id)
                 marks = ",".join("?" * len(ids))
                 size = c.execute(f"SELECT COALESCE(SUM(size),0) FROM versions WHERE node_id IN ({marks})", ids).fetchone()[0]
-                self.check_quota(target["drive_id"], size)
+                self.check_quota(target["drive_id"], size, on_disk=True)
                 c.execute(f"UPDATE nodes SET drive_id=? WHERE id IN ({marks})", [target["drive_id"], *ids])
                 self._touch(target["drive_id"])
             c.execute("UPDATE nodes SET parent_id=?, name=?, name_key=? WHERE id=?", (parent_id, name, name_key(name), node_id))
@@ -434,7 +436,7 @@ class Files:
             if self.is_inside(parent_id, node_id):
                 raise CloudError(400, "A folder can't be copied into itself.", "loop")
             items = self.tree(node_id)
-            self.check_quota(target["drive_id"], sum(n["size"] for n in items))
+            self.check_quota(target["drive_id"], sum(n["size"] for n in items), on_disk=True)
             new_ids = {}
             for item in items:
                 if item["id"] == node_id:
@@ -525,6 +527,7 @@ class Files:
                     self.blob(sha).unlink(missing_ok=True)
                     for thumb in self.thumbs.glob(f"{sha}*"):
                         thumb.unlink(missing_ok=True)
+                    shutil.rmtree(self.videos / sha, ignore_errors=True)
                 except OSError:
                     pass  # Windows keeps open files. housekeeping() gets it later.
 

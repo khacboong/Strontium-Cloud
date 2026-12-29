@@ -20,7 +20,7 @@ from pathlib import Path
 
 import strontium
 
-from .common import file_sha256, home_folder
+from .common import file_sha256, user_folder
 
 NAME = "Strontium Cloud Client"
 SYSTEMS = {
@@ -172,7 +172,7 @@ def source_stamp(root: Path) -> str:
 
 def key_file() -> Path:
     """Not in the project folder, so it can't end up on GitHub, and not in the server's folder either."""
-    return home_folder() / "update-key.pem"
+    return user_folder() / "update-key.pem"
 
 
 def signing_key(create: bool = True):

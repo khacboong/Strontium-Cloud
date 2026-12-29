@@ -16,6 +16,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - [Let people sign in with Google or Microsoft](#let-people-sign-in-with-google-or-microsoft)
 - [Send two-factor codes by email](#send-two-factor-codes-by-email)
 - [Select, move and download](#select-move-and-download)
+- [Watch videos](#watch-videos)
 - [Reach it from anywhere with Funnel](#reach-it-from-anywhere-with-funnel)
 - [Sync and photo backup](#sync-and-photo-backup)
 - [Security](#security)
@@ -28,6 +29,7 @@ Strontium Cloud turns a computer you own into a private cloud drive for you, you
 - Uploads and downloads that you can pause, resume and stop, with size, percentage, speed and time left
 - Folder tree with drag and drop, list and card views, search, stars, trash with 30 days to restore
 - Previews for photos, videos, music, PDFs, Office files, text and code
+- Videos in up to 1080p that switch to a lower quality by themselves when the connection is slow, and a choice of quality and speed
 - Up to 100 earlier versions of each file, comments and an activity history
 - Text, Markdown and code files that several people can edit at the same time
 - Accounts with 30 GB each (you can change it), sign-up with your approval, sign-in with Google or Microsoft, two-factor login with an app or by email, and groups, plus shared drives
@@ -182,7 +184,7 @@ After that it connects by itself. If changing is allowed, **Change server** is u
 The client asks its own cloud server for a newer version **at every start**. If there is one, it downloads it, checks it, and restarts by itself. **Later** skips it until the next start. To give everyone a new version, run `./start.sh build` again, press Enter for the next number, and put it on your server.
 
 - **Versions** have three numbers from 0 to 99, such as `0.0.1`. A first number of 0 means a test version. After `0.0.9` comes `0.0.10`, and after `0.0.99` comes `0.1.0`. Apps only take a higher version, never a lower one.
-- **Only you can make updates.** The first build makes a key in `update-key.pem`, next to the settings of the desktop app: `~/Library/Application Support/StrontiumCloud` on a Mac, `%LOCALAPPDATA%\StrontiumCloud` on Windows, `~/.local/share/strontium-cloud` on Linux. Apps refuse every update that wasn't signed with it, even from your own server. **Keep a copy of it somewhere safe and never share it.** Without it, everyone has to install the app again by hand.
+- **Only you can make updates.** The first build makes a key in `update-key.pem`, in your user profile and not in the project: `~/Library/Application Support/StrontiumCloud` on a Mac, `%LOCALAPPDATA%\StrontiumCloud` on Windows, `~/.local/share/strontium-cloud` on Linux. Apps refuse every update that wasn't signed with it, even from your own server. **Keep a copy of it somewhere safe and never share it.** Without it, everyone has to install the app again by hand.
 - **A failed update changes nothing.** The new version is started once as a test before it takes the place of the old one. If the download breaks off, is damaged, or the new version doesn't start, the old one goes on.
 - The address, whether it can be changed, and the sign-in stay as they were in the installed app. A build with another address therefore doesn't move people to it.
 - Without the server, or without a newer version, the app starts as always.
@@ -196,7 +198,7 @@ Locking the address keeps people from changing it by accident or in the app. It 
 
 **Let people sign up:** they open your link and choose **Create an account**. The account can't be used until you approve it. A number on **Settings** shows that someone is waiting, and you approve or decline them under **Settings > People**. On the same page, **New accounts** lets people in without approval, or turns sign-up off. Don't let everyone in without approval while Funnel is set to **Anyone I share with**: then anybody on the internet can get an account.
 
-**Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**.
+**Invite:** **Settings > Invites**. Nobody has to approve invited people. Set a storage limit and send the invite link. It opens in the browser, or can be pasted into the app under **I have an invite code**. The link uses the address of the tunnel you picked under Funnel. If people outside can't use it, the page says why.
 
 **Storage limits:** every account gets 30 GB, including yours and accounts from before this limit existed. Under **Settings > People** you can change the standard limit for new accounts, or press **Manage** to change it for one person. An empty field means no limit. Earlier versions and the trash count too. Someone who is over the limit keeps all files, but can't upload more. Shared drives have no limit.
 
@@ -249,6 +251,15 @@ After that, everyone finds **Use email** under **Settings > Password and securit
 - **Paths:** the details of a transfer show where it goes: a folder in the cloud for an upload, and a file on your computer for a download. **Change** picks another place while it runs, and nothing is sent again. Until a transfer is complete, it waits in a temporary place, and only the finished file moves to its folder. If that disk is full or unplugged, the app keeps the finished download, so you can choose another folder.
 
 In a browser, downloads up to 500 MB (200 MB on phones) work the same way. Chrome and Edge ask where to save larger ones, and still show the panel. Safari and Firefox hand larger ones to the browser's own download list, and you pause them there. Pages of public links always use the browser's own list. A web page can't see the folders of your computer, so it can't show a full path. Chrome and Edge let you change where a download of up to 500 MB is saved. Safari and Firefox always use the browser's own download folder. Uploads show and change their path in every browser. A paused download is lost when you close the page or quit the app.
+
+## Watch videos
+
+Open a video and use the two buttons next to its name in the browser, or below the video in the desktop app:
+
+- **Quality:** Auto, or a fixed one from 1080p down to 240p. Auto starts with the best quality up to 1080p. When the connection can't keep up, it goes down until the video runs smoothly or the lowest quality is reached. In the browser it also goes up again when the connection gets better.
+- **Speed:** from 0.5× to 2×.
+
+Your file is never changed. The server's computer makes the other qualities with ffmpeg while you watch, which keeps its processor busy. They are kept in the storage folder for next time, in `videos`, and use at most 5 GB, or a tenth of the free space if that is less. The oldest go first. Videos in formats that browsers can't play, such as HEVC and most MKV files, are converted too.
 
 ## Reach it from anywhere with Funnel
 
@@ -305,17 +316,13 @@ What you should know:
 
 ## Backups, updates and problems
 
-**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you moved it, that is:
+**Back up the cloud.** One computer is not a backup. Quit Strontium Cloud and copy its storage folder to another disk. **Settings > Storage folder** shows where it is. Unless you chose another one, that is `server` in a folder right beside the one of Strontium Cloud, with the same name and `Data`: `F:\Strontium Data` for `F:\Strontium`. Settings and temporary files are there too, so nothing fills up the system's disk. **Don't delete the `Data` folder: it is your cloud.** If you move or rename the program's folder, do the same with this one.
 
-| System | Storage folder |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\StrontiumCloud\server` |
-| macOS | `~/Library/Application Support/StrontiumCloud/server` |
-| Linux | `~/.local/share/strontium-cloud/server` |
+Up to version 0.0.3 the files were in `%LOCALAPPDATA%\StrontiumCloud\server` on Windows, `~/Library/Application Support/StrontiumCloud/server` on a Mac and `~/.local/share/strontium-cloud/server` on Linux. To go on with that cloud, run `./start.sh server --use-data FOLDER` once, and then move it with **Settings > Storage folder** if you like.
 
 Files are stored under their checksums, not their names, so restore the whole folder rather than single files. To use a restored folder, run `./start.sh server --use-data FOLDER`.
 
-**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your storage folder isn't touched.
+**Update:** quit, download the new version over the old one (or run `git pull`), and start it again. Your files are in another folder and aren't touched.
 
 | Problem | What helps |
 | --- | --- |
@@ -325,7 +332,8 @@ Files are stored under their checksums, not their names, so restore the whole fo
 | "Port 8765 is already in use" | It is already running. Look in the tray. If another program uses the port, start with another one: `./start.sh server --port 9000`. |
 | The owner forgot the password | Quit it, then run `./start.sh server --reset-owner` (Windows: `start.bat server --reset-owner`). |
 | Someone lost their two-factor phone or mailbox | They can use a backup code, or the owner turns it off under **Settings > People > Manage**. |
-| HEIC, video or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
+| HEIC or music doesn't play | Browsers and systems support different formats. Download the file to open it in another program. |
+| A video stops again and again | Leave the quality on **Auto**, or choose a lower one. If that doesn't help either, the server's computer may be too slow to convert it: other qualities are made while you watch. |
 
 **When something goes wrong,** look in `logs/strontium.log` in the project folder. It holds everything the start script, the app and the server printed. Passwords, setup codes, invites and share links are left out, but it does show folder names and addresses, so read it before you send it to anyone.
 
@@ -354,4 +362,4 @@ ruff check .
 | `strontium/client` | Connection, checked transfers, sync and photo backup |
 | `strontium/desktop` | The PySide6 app |
 
-[MIT license](LICENSE)
+[MIT license](LICENSE). `strontium/web/hls.js` is [hls.js](https://github.com/video-dev/hls.js) 1.7.5, under the Apache License 2.0.

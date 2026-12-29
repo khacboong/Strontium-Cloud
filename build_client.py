@@ -37,6 +37,7 @@ import httpx  # noqa: E402
 from strontium import __version__, apps  # noqa: E402
 from strontium.apps import NAME  # noqa: E402
 from strontium.client.api import ApiError, probe  # noqa: E402
+from strontium.common import own_temp  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE / "build" / "client"
@@ -46,6 +47,7 @@ PARTS = HERE / "parts"  # apps that were built elsewhere, as SYSTEM.zip
 FROM_GITHUB = "https://github.com/khacboong/Strontium-Cloud/releases/download/apps"
 ELSEWHERE = ("windows-x64", "linux-x64")
 LOCALHOST = f"https://localhost:{os.environ.get('STRONTIUM_PORT', '8765')}"
+os.environ.setdefault("PYINSTALLER_CONFIG_DIR", str(HERE / "build" / "cache"))  # not on the system's disk
 LEFT_OUT = ["strontium.server", "strontium.desktop.host", "fastapi", "uvicorn", "starlette", "tkinter"]
 
 
@@ -272,6 +274,7 @@ def main() -> None:
     parser.add_argument("--yes", action="store_true", help="don't ask, and use the last answers for what isn't given")
     parser.add_argument("--generic", type=Path, metavar="FOLDER", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    own_temp()
     source = apps.source_stamp(HERE)
     if args.generic:
         args.generic.mkdir(parents=True, exist_ok=True)

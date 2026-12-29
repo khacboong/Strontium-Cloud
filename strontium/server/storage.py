@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from strontium.common import home_folder
+from strontium.common import home_folder, user_folder
 
 from .files import CloudError
 
@@ -26,7 +26,7 @@ log = logging.getLogger("strontium")
 DATABASE = "strontium.db"
 MARK = "unfinished-move.txt"  # is in the new folder until everything has arrived
 FOLDER_NAME = "Strontium Cloud"
-OURS = ("blobs", "incoming", "thumbs", "apps", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
+OURS = ("blobs", "incoming", "thumbs", "videos", "apps", DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm", "server.crt", "server.key")
 SPARE = 500_000_000
 
 
@@ -43,6 +43,17 @@ def read_pointer() -> dict:
     except (OSError, ValueError, KeyError, TypeError) as e:
         # Starting an empty cloud instead would look as if everything was gone.
         raise SystemExit(f"Can't read {pointer()}, which says where your files are stored: {e}") from e
+
+
+def earlier_cloud() -> Path | None:
+    """Up to version 0.0.3 everything was in the user's profile. Say so instead of looking as if it was gone."""
+    if home_folder() == user_folder() or read_pointer()["data"] or (home_folder() / "server" / DATABASE).is_file():
+        return None
+    try:
+        data = Path(json.loads((user_folder() / "storage.json").read_text("utf-8"))["data"])
+    except (OSError, ValueError, KeyError, TypeError):
+        data = user_folder() / "server"
+    return data if (data / DATABASE).is_file() else None
 
 
 def write_pointer(data: Path, old: list[str]) -> None:
@@ -93,8 +104,11 @@ def _digest(f) -> str:
 
 
 def folder_size(folder: Path) -> int:
+    """Without the converted videos, which come and go and aren't moved."""
     total = 0
     for name in OURS:
+        if name == "videos":
+            continue
         path = folder / name
         for p in path.rglob("*") if path.is_dir() else [path]:
             try:

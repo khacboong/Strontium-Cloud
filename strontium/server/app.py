@@ -52,6 +52,7 @@ def create_app(cloud: Cloud) -> FastAPI:
         cloud.funnel.start()
         yield
         cloud.files.stopping.set()
+        cloud.videos.close()
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task  # housekeeping may be in the middle of something
